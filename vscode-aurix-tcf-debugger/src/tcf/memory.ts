@@ -3,7 +3,7 @@ Copyright (C) 2023 Intel Corporation
 SPDX-License-Identifier: MIT
 */
 import { PromiseError, PromiseSuccess, SimpleCommand, ValidatingCommand, asNullable, asString, asStringNullableArray, handleError, handleErrorBuffer, responseLengthAbout, toBuffer, validateJSON, JSONValidationError } from "./tcfutils";
-import * as validateMemoryResult from './validators/validate-MemoryResult';
+import validateMemoryResult = require('./validators/validate-MemoryResult');
 
 abstract class MemoryCommand<T> extends SimpleCommand<T> {
     constructor() {

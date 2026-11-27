@@ -5,8 +5,8 @@ SPDX-License-Identifier: MIT
 import { TCFError } from './error';
 import { TCFSymbolClass } from './symbols';
 import { asNullable, asString, asStringArray, handleError, handleErrorBuffer, parseEmptyResponse, PromiseError, PromiseSuccess, responseLengthAbout, SimpleCommand, TCFPartialResultError, toBuffer, validateJSON, ValidatingCommand } from './tcfutils';
-import * as validateValueProperties from './validators/validate-ValueProperties';
-import * as validateExpressionsContextData from './validators/validate-ExpressionsContextData';
+import validateValueProperties = require('./validators/validate-ValueProperties');
+import validateExpressionsContextData = require('./validators/validate-ExpressionsContextData');
 
 abstract class ExpressionsCommand<T> extends SimpleCommand<T> {
     constructor() {

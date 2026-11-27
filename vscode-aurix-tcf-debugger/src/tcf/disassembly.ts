@@ -3,8 +3,8 @@ Copyright (C) 2023 Intel Corporation
 SPDX-License-Identifier: MIT
 */
 import { ValidatingCommand, asNullableArray, toBuffer, validateJSON } from './tcfutils';
-import * as validateDisassemblyLine from './validators/validate-DisassemblyLine';
-import * as validateDisassemblyCapability from './validators/validate-DisassemblyCapability';
+import validateDisassemblyLine = require('./validators/validate-DisassemblyLine');
+import validateDisassemblyCapability = require('./validators/validate-DisassemblyCapability');
 
 abstract class DisassemblyCommand<T> extends ValidatingCommand<T> {
 

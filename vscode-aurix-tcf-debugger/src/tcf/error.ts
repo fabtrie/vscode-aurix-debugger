@@ -2,7 +2,7 @@
 Copyright (C) 2022, 2023 Intel Corporation
 SPDX-License-Identifier: MIT
 */
-import * as validateTCFError from './validators/validate-TCFError';
+import validateTCFError = require('./validators/validate-TCFError');
 
 //see https://download.eclipse.org/tools/tcf/tcf-docs/TCF%20Error%20Report%20Format.html
 /* eslint-disable @typescript-eslint/naming-convention */

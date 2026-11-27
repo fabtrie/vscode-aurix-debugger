@@ -3,9 +3,9 @@ Copyright (C) 2022, 2023 Intel Corporation
 SPDX-License-Identifier: MIT
 */
 import { toBuffer, SimpleCommand, PromiseSuccess, PromiseError, parseEmptyResponse, handleErrorBuffer, responseLengthAbout, handleError, ValidatingCommand, asStringNullableArray, validateJSON, asNullable } from './tcfutils';
-import * as validateTCFStateData from './validators/validate-TCFStateData';
-import * as validateTCFContextData from './validators/validate-TCFContextData';
-import * as validateContextSuspendedData from './validators/validate-ContextSuspendedData';
+import validateTCFStateData = require('./validators/validate-TCFStateData');
+import validateTCFContextData = require('./validators/validate-TCFContextData');
+import validateContextSuspendedData = require('./validators/validate-ContextSuspendedData');
 
 //see https://download.eclipse.org/tools/tcf/tcf-docs/TCF%20Service%20-%20Run%20Control.html#CmdGetContext
 /* eslint-disable @typescript-eslint/naming-convention */

@@ -3,7 +3,7 @@ Copyright (C) 2022, 2023 Intel Corporation
 SPDX-License-Identifier: MIT
 */
 import { asString, asStringNullableArray, toBuffer, validateJSON, ValidatingCommand } from './tcfutils';
-import * as validateTCFSymbolContextData from './validators/validate-TCFSymbolContextData';
+import validateTCFSymbolContextData = require('./validators/validate-TCFSymbolContextData');
 
 abstract class SymbolsCommand<T> extends ValidatingCommand<T> {
     constructor() {

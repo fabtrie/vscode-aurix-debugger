@@ -4,7 +4,7 @@ SPDX-License-Identifier: MIT
 */
 import { TCFCodeAreaLineNumbers } from './linenumbers';
 import { asNullableArray, asStringNullableArray, handleError, handleErrorBuffer, PromiseError, PromiseSuccess, SimpleCommand, validateJSON, ValidatingCommand, toBuffer } from './tcfutils';
-import * as validateTCFContextDataStackTrace from './validators/validate-TCFContextDataStackTrace';
+import validateTCFContextDataStackTrace = require('./validators/validate-TCFContextDataStackTrace');
 
 const DEFAULT_STACKTRACE_RANGE = 20;
 

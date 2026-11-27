@@ -3,8 +3,8 @@ Copyright (C) 2022, 2023 Intel Corporation
 SPDX-License-Identifier: MIT
 */
 import { asStringArray, parseEmptyResponse, PromiseError, PromiseSuccess, SimpleCommand, validateJSON, ValidatingCommand } from './tcfutils';
-import * as validateBreakpointStatus from './validators/validate-BreakpointStatus';
-import * as validateBreakpointData from './validators/validate-BreakpointData';
+import validateBreakpointStatus = require('./validators/validate-BreakpointStatus');
+import validateBreakpointData = require('./validators/validate-BreakpointData');
 
 export function asBreakpointData(result: any): BreakpointData {
     return validateJSON(result, validateBreakpointData) as BreakpointData; //type assertion OK

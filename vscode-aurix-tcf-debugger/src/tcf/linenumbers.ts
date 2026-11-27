@@ -3,7 +3,7 @@ Copyright (C) 2022, 2023 Intel Corporation
 SPDX-License-Identifier: MIT
 */
 import { ValidatingCommand, asNullableArray, toBuffer, validateJSON } from './tcfutils';
-import * as validateTCFCodeAreaLineNumbers from './validators/validate-TCFCodeAreaLineNumbers';
+import validateTCFCodeAreaLineNumbers = require('./validators/validate-TCFCodeAreaLineNumbers');
 
 abstract class LineNumbersCommand<T> extends ValidatingCommand<T> {
 

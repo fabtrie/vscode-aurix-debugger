@@ -19,7 +19,7 @@ import { asArray, asNullableArray, asString, asStringArray, CancellationFunction
 import { DefaultVariableHelper } from "./variables/helper";
 import { SymbolRawValueProvider } from "./variables/symbol";
 import { ClientVariable, FixedNameProvider, RawValueProvider, SymbolNameProvider } from "./variables/types";
-import * as validateBreakpointData from './tcf/validators/validate-BreakpointData';
+import validateBreakpointData = require('./tcf/validators/validate-BreakpointData');
 import { AURIX_TARGET_SERVICE, GetHealthAurixTargetCommand, TargetHealth, parseHealthChangedEvent, parseProbeLostEvent } from './tcf/aurixtarget';
 
 class EvaluatedRawValueProvider implements RawValueProvider {

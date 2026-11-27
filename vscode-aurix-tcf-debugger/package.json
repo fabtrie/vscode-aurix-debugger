@@ -39,7 +39,7 @@
 		"mcu-debug.peripheral-viewer",
 		"eclipse-cdt.memory-inspector"
 	],
-	"main": "./out/extension.js",
+	"main": "./dist/extension.js",
 	"capabilities": {
 		"untrustedWorkspaces": {
 			"supported": "limited",
@@ -48,19 +48,21 @@
 	},
 	"scripts": {
 		"vscode:prepublish": "npm run compile && npm run copy-agent && npm run copy-readme",
-		"compile": "tsc -p ./ && node ./scripts/copy-static-assets.js",
+		"compile": "tsc -p ./ && node ./scripts/copy-static-assets.js && npm run bundle",
+		"bundle": "node ./scripts/bundle.js",
 		"watch": "tsc -watch -p ./",
+		"watch:bundle": "node ./scripts/bundle.js --watch",
 		"svd:compress": "node ./scripts/compress-svd.js --delete",
 		"svd:hsm": "node ./scripts/gen-hsm-svd.js",
 		"svd:scr": "node ./scripts/gen-scr-svd.js",
 		"pretest": "npm run compile && npm run lint",
 		"lint": "eslint src --ext ts",
 		"test": "node ./out/test/runTest.js",
-		"package": "npx vsce package --target win32-x64 --baseContentUrl https://github.com/fabtrie/vscode-aurix-debugger/blob/main --baseImagesUrl https://github.com/fabtrie/vscode-aurix-debugger/raw/main -o aurix-debugger.vsix",
-		"release": "npx vsce publish --target win32-x64 --baseContentUrl https://github.com/fabtrie/vscode-aurix-debugger/blob/main --baseImagesUrl https://github.com/fabtrie/vscode-aurix-debugger/raw/main",
+		"package": "npx vsce package --target win32-x64 --no-dependencies --baseContentUrl https://github.com/fabtrie/vscode-aurix-debugger/blob/main --baseImagesUrl https://github.com/fabtrie/vscode-aurix-debugger/raw/main -o aurix-debugger.vsix",
+		"release": "npx vsce publish --target win32-x64 --no-dependencies --baseContentUrl https://github.com/fabtrie/vscode-aurix-debugger/blob/main --baseImagesUrl https://github.com/fabtrie/vscode-aurix-debugger/raw/main",
 		"copy-agent": "node ./scripts/copy-agent.js",
 		"copy-readme": "node ./scripts/copy-readme.js",
-		"vscode:uninstall": "node ./out/uninstall.js"
+		"vscode:uninstall": "node ./dist/uninstall.js"
 	},
 	"devDependencies": {
 		"@types/mocha": "^10.0.6",
@@ -70,6 +72,7 @@
 		"@typescript-eslint/parser": "^6.13.2",
 		"@vscode/test-electron": "^2.3.8",
 		"@vscode/vsce": "^2.22.0",
+		"esbuild": "^0.28.2",
 		"eslint": "^8.55.0",
 		"mocha": "^10.8.2",
 		"mocha-junit-reporter": "^2.2.0",

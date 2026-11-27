@@ -20,6 +20,8 @@ npm run package
 | `aurix-hub.exe` | `AURIX_HUB_EXE` | next to `aurix-dbg.exe` |
 | OpenOCD scripts | `AURIX_OPENOCD_DIR` | `aurix-debugger/server/target/openocd-tcl` (fetched by the server build) |
 
+`npm run compile` type-checks with `tsc` into `out/` (used by the tests) and bundles the extension with esbuild into `dist/extension.js`, the file VS Code loads, so starting VS Code reads one file instead of about 85. Only `dist/` goes into the VSIX. While working on the extension, `npm run watch:bundle` rebuilds `dist/` on every change.
+
 ## Bundled files (`vscode-aurix-tcf-debugger/bin/`)
 
 | File | Content |

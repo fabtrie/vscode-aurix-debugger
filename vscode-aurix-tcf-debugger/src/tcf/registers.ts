@@ -3,7 +3,7 @@ Copyright (C) 2023 Intel Corporation
 SPDX-License-Identifier: MIT
 */
 import { PromiseError, PromiseSuccess, SimpleCommand, ValidatingCommand, asNullable, asString, asStringNullableArray, parseEmptyResponse, toBuffer, validateJSON } from "./tcfutils";
-import * as validateRegistersContextData from './validators/validate-RegistersContextData';
+import validateRegistersContextData = require('./validators/validate-RegistersContextData');
 
 abstract class RegistersValidatingCommand<T> extends ValidatingCommand<T> {
     constructor() {

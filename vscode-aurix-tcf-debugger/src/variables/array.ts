@@ -68,7 +68,7 @@ export class ArrayVariable extends AbstractVariable {
         if (this.children === undefined) {
             await this.loadChildren();
         }
-        return this.children ?? [];
+        return this.inheritFormat(this.children ?? []);
     }
 
     private async getBaseTypeDetails(): Promise<TCFSymbolContextData | undefined> {

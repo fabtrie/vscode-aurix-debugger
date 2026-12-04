@@ -81,6 +81,11 @@ export class LiveWatchManager implements vscode.Disposable {
 	}
 
 	/** Refreshes every Live Watch, paused expressions included: a session started or changed. */
+	/** The default number format changed: every instance shows its entries again. */
+	async refreshDefaultFormat(): Promise<void> {
+		await Promise.all([this.sidebar, ...Array.from(this.panels.values()).map((p) => p.instance)].map((i) => i.refreshDefaultFormat()));
+	}
+
 	async refreshAll(): Promise<void> {
 		await Promise.all([this.sidebar, ...Array.from(this.panels.values()).map((p) => p.instance)].map((i) => i.refreshNow()));
 	}

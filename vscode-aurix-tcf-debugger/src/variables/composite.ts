@@ -3,6 +3,7 @@ Copyright (C) 2023 Intel Corporation
 SPDX-License-Identifier: MIT
 */
 import { GetChildrenSymbolsCommand, GetContextSymbolsCommand, TCFSymbolContextData } from "../tcf-all";
+import { NumberFormat } from "./format";
 import { AbstractVariable, ClientVariable, NameProvider, RawValueProvider, VariableHelper } from "./types";
 
 export class CompositeVariable extends AbstractVariable {
@@ -10,7 +11,8 @@ export class CompositeVariable extends AbstractVariable {
     helper: VariableHelper;
 
     _displayValue: string | undefined;
-    loadedValue: boolean = false;
+    /** The format `_displayValue` was made in: it shows the first members' values. */
+    private displayFormat: NumberFormat | undefined;
     symbol: TCFSymbolContextData;
 
     constructor(type: TCFSymbolContextData, symbolDetails: TCFSymbolContextData, helper: VariableHelper, nameProvider: NameProvider, valueProvider: RawValueProvider) {
@@ -23,7 +25,7 @@ export class CompositeVariable extends AbstractVariable {
         if (this.children === undefined) {
             await this.loadChildren();
         }
-        return this.children ?? [];
+        return this.inheritFormat(this.children ?? []);
     }
 
     async loadChildren() {
@@ -87,8 +89,9 @@ export class CompositeVariable extends AbstractVariable {
     }
 
     async displayValue(): Promise<string | undefined> {
-        if (!this.loadedValue) {
-            this.loadedValue = true;
+        const format = this.numberFormat();
+        if (this.displayFormat !== format) {
+            this.displayFormat = format;
             this._displayValue = await this.loadValue();
         }
         return this._displayValue;

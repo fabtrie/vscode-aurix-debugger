@@ -22,7 +22,7 @@ export class PointerVariable extends AbstractVariable {
         if (this.children === undefined) {
             await this.loadChildren();
         }
-        return this.children ?? [];
+        return this.inheritFormat(this.children ?? []);
     }
 
     async loadChildren() {

@@ -58,6 +58,8 @@ import { SearchSymbolsAurixTargetCommand, TargetHealth } from './tcf/aurixtarget
 import { AssignExpressionsCommand, CreateExpressionsCommand, DisposeExpressionsCommand, EvaluateExpressionsCommand, GetContextExpressionsCommand } from './tcf/expressions';
 import { FindByAddrSymbolsCommand, FindByNameSymbolsCommand, GetChildrenSymbolsCommand, GetContextSymbolsCommand } from './tcf/symbols';
 import { encodeVariableValue } from './variables/encode';
+import { isNumberFormat, NumberFormat, setDefaultNumberFormat, splitFormatSuffix } from './variables/format';
+import type { ClientVariable } from './variables/types';
 import { GetChildrenStackTraceCommand } from './tcf/stacktrace';
 import { SetMemoryMapCommand } from './tcf/memorymap';
 import { DisassembleDisassemblyCommand, GetCapabilitiesDisassemblyCommand } from './tcf/disassembly';
@@ -291,7 +293,8 @@ class DebugLogger implements TCFLogger {
 /** `contextId` is the core whose disassembly the breakpoint was set in: an MCS program address
  *  means nothing to a TriCore, so the breakpoint has to be planted on that core only. */
 type InstructionBreakpointTuple = { id: number; address: number; verified: boolean; contextId?: string };
-type WatchExpressionState = { result: string };
+/** `variable`: what `result` was shown from, to show it again in another number format. */
+type WatchExpressionState = { result: string; variable?: ClientVariable };
 
 class InstructionBreakpointsManager {
 	private byAddress = new Map<number, InstructionBreakpointTuple>();
@@ -3019,15 +3022,17 @@ export class AurixTCFDebugSession extends LifetimeDebugSession {
 	protected override async setExpressionRequestAsync(response: DebugProtocol.SetExpressionResponse, args: DebugProtocol.SetExpressionArguments): Promise<void> {
 		try {
 			let scope: string | undefined;
+			// A watch expression with a format suffix (`counter,x`) is set without it and answers in its format.
+			const suffix = splitFormatSuffix(args.expression);
 			// `expr@N` (Live Watch): evaluated on core N; `expr@hsm` on the HSM, `expr@scr` on the SCR.
-			const { expression, core } = splitLiveWatchCore(args.expression);
+			const { expression, core } = splitLiveWatchCore(suffix.expression);
 			if (core !== undefined) {
 				scope = await this.contextIdOfCoreRef(core);
 				if (!scope) {
 					this.sendErrorResponse(response, 0, 'No {core} for {expression}', { core: typeof core === 'number' ? `core ${core}` : core.toUpperCase(), expression: args.expression });
 					return;
 				}
-				response.body = { value: await this.assignExpression(scope, expression, args.value) };
+				response.body = { value: await this.assignExpression(scope, expression, args.value, suffix.format) };
 				this.sendResponse(response);
 				return;
 			}
@@ -3040,7 +3045,7 @@ export class AurixTCFDebugSession extends LifetimeDebugSession {
 				this.sendErrorResponse(response, 0, 'No context to evaluate {expression} in', { expression: args.expression });
 				return;
 			}
-			response.body = { value: await this.assignExpression(scope, args.expression.trim(), args.value) };
+			response.body = { value: await this.assignExpression(scope, suffix.expression.trim(), args.value, suffix.format) };
 			this.sendResponse(response);
 		} catch (e) {
 			this.sendErrorResponse(response, 0, 'Could not set {expression}: {message}', { expression: args.expression, message: AurixTCFDebugSession.formatError(e) });
@@ -3051,7 +3056,7 @@ export class AurixTCFDebugSession extends LifetimeDebugSession {
 	 * Assigns a value typed in the UI to a C expression (Expressions.assign) and returns the new
 	 * display value. `scope` is a stack frame or core context.
 	 */
-	private async assignExpression(scope: string, expression: string, valueText: string): Promise<string> {
+	private async assignExpression(scope: string, expression: string, valueText: string, format?: NumberFormat): Promise<string> {
 		const exprId = await this.tcfClient.sendCommand(new CreateExpressionsCommand(scope, null, expression));
 		const exprCtx = await this.tcfClient.sendCommand(new GetContextExpressionsCommand(exprId));
 		if (!exprCtx?.CanAssign || !exprCtx.Type || exprCtx.Size === undefined) {
@@ -3073,6 +3078,9 @@ export class AurixTCFDebugSession extends LifetimeDebugSession {
 		await this.tcfClient.sendCommand(new AssignExpressionsCommand(exprId, data));
 		const core = scope.replace(/\.F\d+$/, '');
 		const v = await this.tcfClient.getExpressionIDVariable(core, scope, exprId, expression);
+		if (v) {
+			v.format = format;
+		}
 		return (await v?.displayValue?.()) ?? valueText;
 	}
 
@@ -3115,6 +3123,9 @@ export class AurixTCFDebugSession extends LifetimeDebugSession {
 			}
 
 			const isWatchRequest = args.context === 'watch';
+			// `counter,x`: the value in hex (`,d` decimal, `,b` binary). Hovers show decimal and hex.
+			const suffix = splitFormatSuffix(expressionText);
+			const valueFormat: NumberFormat | undefined = suffix.format ?? (args.context === 'hover' ? 'both' : undefined);
 
 			// Watch expressions are evaluated on a stopped core only; while the target runs they keep the
 			// value from the last stop. Values of a running target are the Live Watch view's job.
@@ -3147,8 +3158,8 @@ export class AurixTCFDebugSession extends LifetimeDebugSession {
 			}
 
 			// AURIX agent: createInScope can hang; prefer standard Expressions.create.
-			const exprId = await this.tcfClient.sendCommand(new CreateExpressionsCommand(createParentContext, null, expressionText));
-			const v = await this.tcfClient.getExpressionIDVariable(ctx, stack ?? createParentContext, exprId, expressionText);
+			const exprId = await this.tcfClient.sendCommand(new CreateExpressionsCommand(createParentContext, null, suffix.expression));
+			const v = await this.tcfClient.getExpressionIDVariable(ctx, stack ?? createParentContext, exprId, suffix.expression);
 
 			if (!v) {
 				if (this.tryRespondWithCachedWatchValue(response, expressionText, isWatchRequest)) {
@@ -3158,7 +3169,8 @@ export class AurixTCFDebugSession extends LifetimeDebugSession {
 				this.sendResponse(response);
 				return;
 			}
-			AurixTCFDebugSession.annotateVariable(v, expressionText, createParentContext);
+			v.format = valueFormat;
+			AurixTCFDebugSession.annotateVariable(v, suffix.expression, createParentContext);
 
 			let variablesReference = 0;
 			try {
@@ -3176,7 +3188,7 @@ export class AurixTCFDebugSession extends LifetimeDebugSession {
 				variablesReference,
 			};
 			if (isWatchRequest) {
-				this.watchExpressionStates.set(expressionText, { result: response.body.result });
+				this.watchExpressionStates.set(expressionText, { result: response.body.result, variable: v });
 				this.invalidateLiveWatchContext();
 			}
 			this.sendResponse(response);
@@ -5305,6 +5317,23 @@ export class AurixTCFDebugSession extends LifetimeDebugSession {
 			return;
 		}
 
+		if (command === 'aurix/setNumberFormat') {
+			// The `aurix-debugger.numberFormat` setting changed: show the variables again in it.
+			if (isNumberFormat(args?.format)) {
+				setDefaultNumberFormat(args.format);
+				for (const state of this.watchExpressionStates.values()) {
+					try {
+						state.result = (await state.variable?.displayValue()) ?? state.result;
+					} catch {
+						// keeps the text it had
+					}
+				}
+				this.sendEvent(new InvalidatedEvent(['variables']));
+			}
+			this.sendResponse(response);
+			return;
+		}
+
 		if (command === 'aurix/setDisassemblyOptions') {
 			if (isDisassemblyOpcodeBytes(args?.opcodeBytes)) {
 				this.disassemblyOpcodeBytes = args.opcodeBytes;
@@ -5519,6 +5548,7 @@ export class AurixTCFDebugSession extends LifetimeDebugSession {
 				bitOffset: optionalNumber(item?.bitOffset),
 				bitWidth: optionalNumber(item?.bitWidth) || undefined,
 				hex: item?.hex === true,
+				format: isNumberFormat(item?.format) ? item.format : undefined,
 				// A peripheral register: read as a raw region.
 				address: optionalNumber(item?.address),
 				size: optionalNumber(item?.size) || undefined,

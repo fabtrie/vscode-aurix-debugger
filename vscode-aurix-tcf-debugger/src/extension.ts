@@ -36,6 +36,7 @@ import { CoreRef, splitCoreSuffix, withCoreSuffix } from './breakpointCondition'
 import { SourceMappingStore, SourcePrefixMapping } from './sourceFileMap';
 import { probeLostReason, targetHealthStatus } from './targetHealth';
 import * as hub from './hub';
+import { isNumberFormat, NumberFormat, setDefaultNumberFormat } from './variables/format';
 
 let extensionContext: vscode.ExtensionContext;
 let agentOutput: vscode.OutputChannel | undefined;
@@ -88,6 +89,7 @@ export function activate(context: vscode.ExtensionContext) {
 
 	void ensureMemoryInspectorSettings();
 	applyLiveWatchPauseWhileHalted();
+	setDefaultNumberFormat(getNumberFormat());
 	context.subscriptions.push(
 		vscode.workspace.onDidChangeConfiguration((event) => {
 			if (enforcingMemoryInspectorSettings) {
@@ -110,7 +112,27 @@ export function activate(context: vscode.ExtensionContext) {
 					void Promise.resolve(s.customRequest('aurix/setDisassemblyOptions', { opcodeBytes })).catch(() => undefined);
 				}
 			}
+			if (event.affectsConfiguration('aurix-debugger.numberFormat')) {
+				const format = getNumberFormat();
+				setDefaultNumberFormat(format);
+				// Each session shows its Variables and Watch views again.
+				for (const s of aurixDebugSessions) {
+					void Promise.resolve(s.customRequest('aurix/setNumberFormat', { format })).catch(() => undefined);
+				}
+				void liveWatches?.refreshDefaultFormat();
+			}
 		})
+	);
+
+	context.subscriptions.push(
+		vscode.commands.registerCommand('aurix-debugger.numberFormatHex', () => setNumberFormat('hex')),
+		vscode.commands.registerCommand('aurix-debugger.numberFormatDecimal', () => setNumberFormat('decimal')),
+		vscode.commands.registerCommand('aurix-debugger.toggleHexDisplay', () => setNumberFormat(getNumberFormat() === 'hex' ? 'decimal' : 'hex')),
+		vscode.commands.registerCommand('aurix-debugger.liveWatchFormatDefault', (item?: LiveWatchCommandArgument) => liveWatches?.resolve(item).setFormat(item, undefined)),
+		vscode.commands.registerCommand('aurix-debugger.liveWatchFormatHex', (item?: LiveWatchCommandArgument) => liveWatches?.resolve(item).setFormat(item, 'hex')),
+		vscode.commands.registerCommand('aurix-debugger.liveWatchFormatDecimal', (item?: LiveWatchCommandArgument) => liveWatches?.resolve(item).setFormat(item, 'decimal')),
+		vscode.commands.registerCommand('aurix-debugger.liveWatchFormatBinary', (item?: LiveWatchCommandArgument) => liveWatches?.resolve(item).setFormat(item, 'binary')),
+		vscode.commands.registerCommand('aurix-debugger.liveWatchFormatBoth', (item?: LiveWatchCommandArgument) => liveWatches?.resolve(item).setFormat(item, 'both')),
 	);
 
 	context.subscriptions.push(
@@ -1815,6 +1837,19 @@ async function getInstructionSteppingEnabled(): Promise<boolean> {
 	}
 	const cfg = vscode.workspace.getConfiguration('aurix-debugger');
 	return cfg.get<boolean>('instructionSteppingDefault', false);
+}
+
+function getNumberFormat(): NumberFormat {
+	const value = vscode.workspace.getConfiguration('aurix-debugger').get('numberFormat');
+	return isNumberFormat(value) ? value : 'decimal';
+}
+
+/** Changes the `aurix-debugger.numberFormat` setting where it is set (the workspace's or the user's). */
+async function setNumberFormat(format: NumberFormat): Promise<void> {
+	const cfg = vscode.workspace.getConfiguration('aurix-debugger');
+	const inspected = cfg.inspect('numberFormat');
+	const target = inspected?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+	await cfg.update('numberFormat', format, target);
 }
 
 function getDisassemblyOpcodeBytes(): DisassemblyOpcodeBytes {

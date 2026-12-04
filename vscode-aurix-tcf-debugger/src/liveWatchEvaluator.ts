@@ -25,6 +25,7 @@ import { FindByAddrSymbolsCommand, GetChildrenSymbolsCommand, GetContextSymbolsC
 import { ServiceNotSupportedError, SimpleCommand, TCFPartialResultError } from './tcf/tcfutils';
 import { ArrayVariable } from './variables/array';
 import { CompositeVariable } from './variables/composite';
+import { formatInteger, NumberFormat, splitFormatSuffix } from './variables/format';
 import { DefaultVariableHelper } from './variables/helper';
 import { PointerVariable } from './variables/pointer';
 import { SYM_FLAG_BIG_ENDIAN } from './variables/symbol';
@@ -74,8 +75,13 @@ export type LiveWatchRequestItem = {
 	/** Shows only these bits of an integer value (a peripheral register field). */
 	bitOffset?: number;
 	bitWidth?: number;
-	/** Shows an integer value as zero-padded hex (a peripheral register). */
+	/** Shows an integer value as zero-padded hex (a peripheral register), unless `format` says otherwise. */
 	hex?: boolean;
+	/**
+	 * How integers are shown (the item's "Display Format"); the default format when missing, hex
+	 * for `hex` items. A suffix in the expression (`counter,x`) comes first.
+	 */
+	format?: NumberFormat;
 	/**
 	 * A raw memory region (a peripheral register): `size` bytes at `address` are read and shown as
 	 * hex (or the bits `bitOffset`/`bitWidth` of them) instead of evaluating `expression`, which
@@ -216,6 +222,7 @@ export class LiveWatchEvaluator {
 	 * their memory is read through the view's live set, with one request for all of them.
 	 */
 	async evaluate(ctx: string, items: LiveWatchRequestItem[], live?: LiveWatchLiveOptions): Promise<LiveWatchRootResult[]> {
+		items = items.map(withFormatSuffix);
 		if (!live || this.liveSetUnsupported) {
 			// TCF commands are pipelined, so evaluating all expressions at once saves a round trip each.
 			return Promise.all(items.map((item) => this.evaluateItem(ctx, item)));
@@ -428,6 +435,7 @@ export class LiveWatchEvaluator {
 		if (format && (format.hex || format.bitWidth !== undefined)) {
 			return { name, expression, value: await formatBits(variable, format), hasChildren: false };
 		}
+		variable.format = format?.format;
 		return this.toNode(ctx, variable, name, expression, expanded);
 	}
 
@@ -548,7 +556,7 @@ export class LiveWatchEvaluator {
 		if (isPointer) {
 			const target = liveWatchChildExpression(expression, '*');
 			try {
-				node.children = [await this.evaluateRoot(ctx, `*${name}`, target, expanded)];
+				node.children = [await this.evaluateRoot(ctx, `*${name}`, target, expanded, { expression: target, format: v.format })];
 			} catch (e) {
 				node.children = [{ name: `*${name}`, expression: target, value: `<${formatError(e)}>`, hasChildren: false }];
 			}
@@ -657,6 +665,23 @@ function rawRegion(ctx: string, item: LiveWatchRequestItem): LiveRegion | undefi
 		: undefined;
 }
 
+/**
+ * The item with a format suffix of its expression (`counter,x`, also `counter,x@1`) moved into
+ * `format`, so the expression is plain C (as are those of its children) and the suffix wins.
+ */
+export function withFormatSuffix(item: LiveWatchRequestItem): LiveWatchRequestItem {
+	let { expression, format } = splitFormatSuffix(item.expression);
+	if (!format) {
+		const { expression: text, core } = splitLiveWatchCore(item.expression);
+		const inner = core !== undefined ? splitFormatSuffix(text) : undefined;
+		if (inner?.format) {
+			expression = `${inner.expression}@${core}`;
+			format = inner.format;
+		}
+	}
+	return format ? { ...item, expression, format } : item;
+}
+
 /** A raw item's node: the register as hex, or the field of it. TriCore memory is little-endian. */
 function rawNode(item: LiveWatchRequestItem, value: Buffer): LiveWatchNode {
 	return { name: item.expression, expression: item.expression, value: formatRawBits(value, false, item), hasChildren: false };
@@ -679,7 +704,7 @@ function isUnknownCommand(e: unknown): boolean {
 	return e instanceof ServiceNotSupportedError || (e as any)?.Code === TCFErrorCodes.INV_COMMAND;
 }
 
-/** Register value as hex, or a field of it: hex for multi-bit fields, 0/1 for single bits. */
+/** Register value as hex (or the item's format), or a field of it: 0/1 for single bits. */
 async function formatBits(v: ClientVariable, format: LiveWatchRequestItem): Promise<string> {
 	return formatRawBits(await v.value(), v.isBigEndian(), format);
 }
@@ -698,7 +723,7 @@ function formatRawBits(raw: Buffer | undefined, bigEndian: boolean, format: Live
 	if (bits === 1) {
 		return value.toString();
 	}
-	return `0x${value.toString(16).padStart(Math.ceil(bits / 4), '0')}`;
+	return formatInteger(value, bits, format.format ?? 'hex');
 }
 
 function formatError(e: unknown): string {

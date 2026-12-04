@@ -3,6 +3,7 @@ Copyright (C) 2023 Intel Corporation
 SPDX-License-Identifier: MIT
 */
 import { TCFSymbolContextData, TCFTypeClass } from "../tcf-all";
+import { decodeInteger, formatInteger } from "./format";
 import { Logger } from "./helper";
 import { AbstractVariable, ClientVariable, NameProvider, RawValueProvider } from "./types";
 
@@ -64,49 +65,22 @@ export class PrimitiveVariable extends AbstractVariable {
 
         switch (this.type.TypeClass) {
             case TCFTypeClass.integer: // SIGNED integer
-                switch (variableRawValue.length) {
-                    case 8: //64bit
-                        const variable64Value = bigEndian ? variableRawValue.readBigInt64BE() : variableRawValue.readBigInt64LE();
-
-                        return String(variable64Value);
-                    case 4: //32bit
-                        const variable32Value = bigEndian ? variableRawValue.readInt32BE() : variableRawValue.readInt32LE();
-
-                        return String(variable32Value);
-                    case 2: //16 bit
-                        const variable16Value = bigEndian ? variableRawValue.readInt16BE() : variableRawValue.readInt16LE();
-
-                        return String(variable16Value);
-                    case 1: //8 bit
-                        const variable8Value = variableRawValue.readInt8();
-
-                        return isCharLikeType(this.type) ? formatChar(variableRawValue.readUInt8()) : String(variable8Value);
-                    default:
-                        this.logger.log(`Could not parse integer variable value for variable ${this.name()}. Expected 2, 4 or 8 bytes, found ${variableRawValue.length} bytes`);
-                        return undefined;
+            case TCFTypeClass.cardinal: { // UNSIGNED integer
+                const signed = this.type.TypeClass === TCFTypeClass.integer;
+                const length = variableRawValue.length;
+                if (length !== 1 && length !== 2 && length !== 4 && length !== 8) {
+                    this.logger.log(`Could not parse ${signed ? '' : 'unsigned '}integer variable value for variable ${this.name()}. Expected 1, 2, 4 or 8 bytes, found ${length} bytes`);
+                    return undefined;
                 }
-            case TCFTypeClass.cardinal: // UNSIGNED integer
-                switch (variableRawValue.length) {
-                    case 8: //64bit
-                        const variable64Value = bigEndian ? variableRawValue.readBigUInt64BE() : variableRawValue.readBigUInt64LE();
-
-                        return String(variable64Value);
-                    case 4: //32bit
-                        const variable32Value = bigEndian ? variableRawValue.readUInt32BE() : variableRawValue.readUInt32LE();
-
-                        return String(variable32Value);
-                    case 2: //16 bit
-                        const variable16Value = bigEndian ? variableRawValue.readUInt16BE() : variableRawValue.readUInt16LE();
-
-                        return String(variable16Value);
-                    case 1: //8 bit
-                        const variable8Value = variableRawValue.readUInt8();
-
-                        return isCharLikeType(this.type) ? formatChar(variable8Value) : String(variable8Value);
-                    default:
-                        this.logger.log(`Could not parse unsigned integer variable value for variable ${this.name()}. Expected 2, 4 or 8 bytes, found ${variableRawValue.length} bytes`);
-                        return undefined;
+                const value = decodeInteger(variableRawValue, bigEndian, signed);
+                const format = this.numberFormat();
+                if (length === 1 && isCharLikeType(this.type)) {
+                    const char = formatChar(variableRawValue.readUInt8());
+                    // Decimal shows only the character, as before.
+                    return format === 'decimal' ? char : `${formatInteger(value, 8, format)} ${char}`;
                 }
+                return formatInteger(value, length * 8, format);
+            }
             case TCFTypeClass.real:
                 switch (variableRawValue.length) {
                     case 8: //64 bit

@@ -2,6 +2,7 @@ import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 import { LiveUpdater } from './liveUpdate';
 import type { LiveWatchNode, LiveWatchRootResult, LiveWatchTraceInfo } from './liveWatchEvaluator';
+import { isNumberFormat, NumberFormat } from './variables/format';
 import { isLiveWatchPeripheral, LiveWatchPeripheral, peripheralExpression, PeripheralWatchEntry } from './peripheralLiveWatch';
 
 type LiveWatchStoredExpression = {
@@ -11,6 +12,8 @@ type LiveWatchStoredExpression = {
 	paused?: boolean;
 	/** Set for a register or field added from the XPeripherals view. */
 	peripheral?: LiveWatchPeripheral;
+	/** The entry's "Display Format"; the default format (hex for a peripheral) when missing. */
+	format?: NumberFormat;
 };
 
 /** One visible line of the view, as rendered by media/liveWatch.js. */
@@ -206,7 +209,8 @@ export class LiveWatchInstance implements vscode.Disposable {
 		if (!value) {
 			return;
 		}
-		this.expressions.set(value, { expression: value, paused: this.expressions.get(value)?.paused });
+		const existing = this.expressions.get(value);
+		this.expressions.set(value, { expression: value, paused: existing?.paused, format: existing?.format });
 		await this.saveExpressions();
 		this.changed();
 		await this.refreshRoots([value]);
@@ -216,7 +220,7 @@ export class LiveWatchInstance implements vscode.Disposable {
 	async addPeripheral(entry: PeripheralWatchEntry): Promise<void> {
 		const { label, hasReadSideEffect: _, ...peripheral } = entry;
 		const existing = this.expressions.get(label);
-		this.expressions.set(label, { expression: label, paused: existing?.paused, peripheral });
+		this.expressions.set(label, { expression: label, paused: existing?.paused, peripheral, format: existing?.format });
 		await this.saveExpressions();
 		this.changed();
 		await this.refreshRoots([label]);
@@ -246,6 +250,26 @@ export class LiveWatchInstance implements vscode.Disposable {
 		this.changed();
 		if (!paused) {
 			await this.refreshRoots([target.root]);
+		}
+	}
+
+	/** Sets how the entry's integers are shown; undefined: the default format (hex for a peripheral). */
+	async setFormat(arg: LiveWatchCommandArgument, format: NumberFormat | undefined): Promise<void> {
+		const target = this.targetOf(arg);
+		const stored = target ? this.expressions.get(target.root) : undefined;
+		if (!target || !stored || stored.format === format) {
+			return;
+		}
+		stored.format = format;
+		await this.saveExpressions();
+		await this.refreshRoots([target.root]);
+	}
+
+	/** The default format changed: entries without a format of their own are shown in the new one. */
+	async refreshDefaultFormat(): Promise<void> {
+		const roots = Array.from(this.expressions.values()).filter((e) => !e.format && !e.peripheral).map((e) => e.expression);
+		if (roots.length > 0) {
+			await this.refreshRoots(roots);
 		}
 	}
 
@@ -285,7 +309,7 @@ export class LiveWatchInstance implements vscode.Disposable {
 		const renamed = new Map<string, LiveWatchStoredExpression>();
 		for (const [key, stored] of this.expressions) {
 			if (key === target.root) {
-				renamed.set(next, { expression: next, paused: old.paused });
+				renamed.set(next, { expression: next, paused: old.paused, format: old.format });
 			} else if (key !== next) {
 				renamed.set(key, stored); // an existing entry with the new name is merged into this one
 			}
@@ -499,17 +523,18 @@ export class LiveWatchInstance implements vscode.Disposable {
 			return;
 		}
 		const items = roots.map((root) => {
-			const peripheral = this.expressions.get(root)?.peripheral;
+			const { peripheral, format } = this.expressions.get(root) ?? {};
 			return peripheral
 				? {
 					expression: peripheralExpression(peripheral),
 					bitOffset: peripheral.bitOffset,
 					bitWidth: peripheral.bitWidth,
 					hex: true,
+					format,
 					address: peripheral.address,
 					size: peripheralByteSize(peripheral),
 				}
-				: { expression: root, expanded: Array.from(this.expanded.get(root) ?? []) };
+				: { expression: root, expanded: Array.from(this.expanded.get(root) ?? []), format };
 		});
 		// A periodic refresh queued before the loop stopped must not set the live set up again.
 		const live = periodic && this.live.active;
@@ -625,7 +650,14 @@ export class LiveWatchInstance implements vscode.Disposable {
 			tooltip: kind === 'more' ? '' : tooltipOf(root, node, value, error, peripheral) + (kind === 'root' ? traceTooltip(this.results.get(root)?.trace, this.live.intervalMs) : ''),
 			...(kind === 'root' ? traceBadge(this.results.get(root)?.trace) : {}),
 			context: JSON.stringify(section
-				? { webviewSection: section, rowId: id, instanceId: this.id, preventDefaultContextMenuItems: true }
+				? {
+					webviewSection: section,
+					rowId: id,
+					instanceId: this.id,
+					// The "Display Format" submenu of a root leaves out the format the entry has.
+					...(kind === 'root' ? { liveWatchFormat: this.expressions.get(root)?.format ?? 'default' } : {}),
+					preventDefaultContextMenuItems: true,
+				}
 				: { preventDefaultContextMenuItems: true }),
 		});
 		this.rowTargets.set(id, target);
@@ -689,6 +721,7 @@ export class LiveWatchInstance implements vscode.Disposable {
 					expression: item.expression,
 					paused: item.paused === true,
 					peripheral: isLiveWatchPeripheral(item.peripheral) ? item.peripheral : undefined,
+					format: isNumberFormat(item.format) ? item.format : undefined,
 				});
 			}
 		}
@@ -754,7 +787,9 @@ function classifyValue(value: string): LiveWatchRow['valueKind'] {
 	if (v.startsWith('"') || v.startsWith('\'')) {
 		return 'string';
 	}
-	return Number.isNaN(Number(v)) ? 'other' : 'number';
+	// `42 (0x0000002a)` (decimal and hex) and `0x41 'A'` (a character in hex) are numbers too.
+	const first = /^(\S+) (?:\(0x[0-9a-f]+\)|'.*')$/i.exec(v)?.[1] ?? v;
+	return Number.isNaN(Number(first)) ? 'other' : 'number';
 }
 
 /** Bytes of a peripheral register, as its expression reads it (unsigned char, short, int, long long). */

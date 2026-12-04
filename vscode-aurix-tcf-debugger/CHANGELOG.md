@@ -2,6 +2,14 @@
 
 All notable changes to the "AURIX™ Debugger" extension will be documented in this file.
 
+## Unreleased
+
+### Added
+
+- hexadecimal display: setting `aurix-debugger.numberFormat` (`decimal`, `hex`, `binary`, `both`) and **Display Numbers as Hexadecimal / Decimal** in the Variables and Watch views' context menus; hovers show decimal and hex
+- format suffixes in Watch, Debug Console and Live Watch expressions: `counter,x` hex, `counter,d` decimal, `counter,b` binary, also for struct members and array elements
+- Live Watch: **Display Format** per entry (Default, Decimal, Hexadecimal, Binary, Decimal and Hexadecimal), also for peripheral registers and fields
+
 ## 0.9.0
 
 ### Added

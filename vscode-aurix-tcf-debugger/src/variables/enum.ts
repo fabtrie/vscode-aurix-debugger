@@ -3,29 +3,11 @@ Copyright (C) 2023 Intel Corporation
 SPDX-License-Identifier: MIT
 */
 import { GetChildrenSymbolsCommand, GetContextSymbolsCommand, TCFSymbolContextData, TCFTypeClass } from "../tcf-all";
+import { decodeInteger, formatInteger } from "./format";
 import { Logger } from "./helper";
 import { AbstractVariable, ClientVariable, NameProvider, RawValueProvider, VariableHelper } from "./types";
 
 type IntegerDisplayKind = 'signed' | 'unsigned';
-
-function decodeInteger(rawValue: Buffer, bigEndian: boolean, signed: boolean): bigint {
-    let result = 0n;
-    const bytes = bigEndian ? rawValue : Buffer.from(rawValue).reverse();
-
-    for (const byte of bytes) {
-        result = (result << 8n) | BigInt(byte);
-    }
-
-    if (signed && rawValue.length > 0) {
-        const bitCount = BigInt(rawValue.length * 8);
-        const signMask = 1n << (bitCount - 1n);
-        if ((result & signMask) !== 0n) {
-            result -= 1n << bitCount;
-        }
-    }
-
-    return result;
-}
 
 function normalizeIntegerBuffer(rawValue: Buffer | undefined): Buffer | undefined {
     if (!rawValue || rawValue.length === 0) {
@@ -38,7 +20,8 @@ export class EnumVariable extends AbstractVariable {
     helper: VariableHelper;
     logger: Logger;
     private loadedValue = false;
-    private cachedDisplayValue: string | undefined;
+    /** The enumerator name, or the number when no enumerator has the value. */
+    private resolved: { name: string } | { value: bigint; bits: number } | undefined;
     private underlyingType: TCFSymbolContextData | undefined;
 
     constructor(type: TCFSymbolContextData, symbolDetails: TCFSymbolContextData | undefined, helper: VariableHelper, nameProvider: NameProvider, valueProvider: RawValueProvider, logger: Logger) {
@@ -54,9 +37,13 @@ export class EnumVariable extends AbstractVariable {
     async displayValue(): Promise<string | undefined> {
         if (!this.loadedValue) {
             this.loadedValue = true;
-            this.cachedDisplayValue = await this.loadValue();
+            this.resolved = await this.loadValue();
         }
-        return this.cachedDisplayValue;
+        const r = this.resolved;
+        if (!r) {
+            return undefined;
+        }
+        return 'name' in r ? r.name : formatInteger(r.value, r.bits, this.numberFormat());
     }
 
     private async getUnderlyingType(): Promise<TCFSymbolContextData | undefined> {
@@ -79,13 +66,7 @@ export class EnumVariable extends AbstractVariable {
         return 'signed';
     }
 
-    private async formatRawValue(rawValue: Buffer): Promise<string> {
-        const bigEndian = this.valueProvider.isBigEndian();
-        const displayKind = await this.getDisplayKind();
-        return String(decodeInteger(rawValue, bigEndian, displayKind === 'signed'));
-    }
-
-    private async loadValue(): Promise<string | undefined> {
+    private async loadValue(): Promise<{ name: string } | { value: bigint; bits: number } | undefined> {
         const rawValue = normalizeIntegerBuffer(await this.valueProvider.value());
         if (!rawValue) {
             return undefined;
@@ -106,13 +87,13 @@ export class EnumVariable extends AbstractVariable {
 
                 const childValue = decodeInteger(childRawValue, bigEndian, displayKind === 'signed');
                 if (childValue === currentValue) {
-                    return child.Name;
+                    return { name: child.Name };
                 }
             }
         } catch (e) {
             this.logger.log(`Could not resolve enum name for ${this.name()}: ${String(e)}`);
         }
 
-        return this.formatRawValue(rawValue);
+        return { value: currentValue, bits: rawValue.length * 8 };
     }
 }

@@ -109,6 +109,7 @@ The extension installs its debug server to `%LOCALAPPDATA%\aurix-dbg` and keeps 
 
 | Setting | Default | Description |
 |---|---|---|
+| `aurix-debugger.numberFormat` | `decimal` | Integers in the Variables, Watch, Live Watch views and the Debug Console: `decimal`, `hex`, `binary` or `both` (decimal and hex) |
 | `aurix-debugger.liveWatch.intervalMs` | `1000` | Refresh interval of the Live Watch and AUTOSAR OS views while the target runs (also set from the status bar) |
 | `aurix-debugger.liveWatch.pauseWhileHalted` | `true` | Stop refreshing while all cores are halted. Turn off to watch peripherals that keep running. |
 | `aurix-debugger.autoOpenDisassemblyView` | `true` | Open the Disassembly view when a session starts |
@@ -138,6 +139,12 @@ Commands are in the Command Palette under **AURIX&trade; Debugger:**.
 - Hit counts are not supported.
 
 ![Halt only on core](vscode-aurix-tcf-debugger/media/readme/breakpoint-core-menu.png)
+
+### Number format
+
+- Integers show in decimal; right-click in the Variables or Watch view: **Display Numbers as Hexadecimal** (or setting `aurix-debugger.numberFormat`). Pointers and registers are always hex, hovers show decimal and hex.
+- A suffix shows one expression in its own format: `counter,x` hex, `counter,d` decimal, `counter,b` binary (Watch, Debug Console, Live Watch). Struct members and array elements take it over.
+- In the Live Watch, **Display Format** on an entry sets its format, also for peripheral registers.
 
 ### Data breakpoints
 

@@ -85,6 +85,46 @@
 	"contributes": {
 		"commands": [
 			{
+				"command": "aurix-debugger.numberFormatHex",
+				"title": "Display Numbers as Hexadecimal",
+				"category": "AURIX™ Debugger"
+			},
+			{
+				"command": "aurix-debugger.numberFormatDecimal",
+				"title": "Display Numbers as Decimal",
+				"category": "AURIX™ Debugger"
+			},
+			{
+				"command": "aurix-debugger.toggleHexDisplay",
+				"title": "Toggle Hexadecimal Display",
+				"category": "AURIX™ Debugger"
+			},
+			{
+				"command": "aurix-debugger.liveWatchFormatDefault",
+				"title": "Default",
+				"category": "AURIX™ Debugger"
+			},
+			{
+				"command": "aurix-debugger.liveWatchFormatDecimal",
+				"title": "Decimal",
+				"category": "AURIX™ Debugger"
+			},
+			{
+				"command": "aurix-debugger.liveWatchFormatHex",
+				"title": "Hexadecimal",
+				"category": "AURIX™ Debugger"
+			},
+			{
+				"command": "aurix-debugger.liveWatchFormatBinary",
+				"title": "Binary",
+				"category": "AURIX™ Debugger"
+			},
+			{
+				"command": "aurix-debugger.liveWatchFormatBoth",
+				"title": "Decimal and Hexadecimal",
+				"category": "AURIX™ Debugger"
+			},
+			{
 				"command": "aurix-debugger.resetTarget",
 				"title": "Reset",
 				"category": "AURIX™ Debugger",
@@ -422,7 +462,64 @@
 				}
 			]
 		},
+		"submenus": [
+			{
+				"id": "aurix-debugger.liveWatchFormat",
+				"label": "Display Format"
+			}
+		],
 		"menus": {
+			"debug/variables/context": [
+				{
+					"command": "aurix-debugger.numberFormatHex",
+					"when": "debugType == aurixdbg && config.aurix-debugger.numberFormat != hex",
+					"group": "z_aurixFormat@1"
+				},
+				{
+					"command": "aurix-debugger.numberFormatDecimal",
+					"when": "debugType == aurixdbg && config.aurix-debugger.numberFormat != decimal",
+					"group": "z_aurixFormat@2"
+				}
+			],
+			"debug/watch/context": [
+				{
+					"command": "aurix-debugger.numberFormatHex",
+					"when": "debugType == aurixdbg && config.aurix-debugger.numberFormat != hex",
+					"group": "z_aurixFormat@1"
+				},
+				{
+					"command": "aurix-debugger.numberFormatDecimal",
+					"when": "debugType == aurixdbg && config.aurix-debugger.numberFormat != decimal",
+					"group": "z_aurixFormat@2"
+				}
+			],
+			"aurix-debugger.liveWatchFormat": [
+				{
+					"command": "aurix-debugger.liveWatchFormatDefault",
+					"when": "liveWatchFormat != default",
+					"group": "1_default@0"
+				},
+				{
+					"command": "aurix-debugger.liveWatchFormatDecimal",
+					"when": "liveWatchFormat != decimal",
+					"group": "2_format@1"
+				},
+				{
+					"command": "aurix-debugger.liveWatchFormatHex",
+					"when": "liveWatchFormat != hex",
+					"group": "2_format@2"
+				},
+				{
+					"command": "aurix-debugger.liveWatchFormatBinary",
+					"when": "liveWatchFormat != binary",
+					"group": "2_format@3"
+				},
+				{
+					"command": "aurix-debugger.liveWatchFormatBoth",
+					"when": "liveWatchFormat != both",
+					"group": "2_format@4"
+				}
+			],
 			"debug/toolBar": [
 				{
 					"command": "aurix-debugger.traceReplayExit",
@@ -493,6 +590,26 @@
 				}
 			],
 			"commandPalette": [
+				{
+					"command": "aurix-debugger.liveWatchFormatDefault",
+					"when": "false"
+				},
+				{
+					"command": "aurix-debugger.liveWatchFormatDecimal",
+					"when": "false"
+				},
+				{
+					"command": "aurix-debugger.liveWatchFormatHex",
+					"when": "false"
+				},
+				{
+					"command": "aurix-debugger.liveWatchFormatBinary",
+					"when": "false"
+				},
+				{
+					"command": "aurix-debugger.liveWatchFormatBoth",
+					"when": "false"
+				},
 				{
 					"command": "aurix-debugger.disassemblyGoTo",
 					"when": "debugType == aurixdbg && debugState == stopped"
@@ -640,6 +757,11 @@
 			],
 			"webview/context": [
 				{
+					"submenu": "aurix-debugger.liveWatchFormat",
+					"when": "webviewId =~ /^aurixLiveWatch(Panel)?$/ && webviewSection =~ /^liveWatch\\.root\\./",
+					"group": "2_format@0"
+				},
+				{
 					"command": "aurix-debugger.liveWatchEditExpression",
 					"when": "webviewId =~ /^aurixLiveWatch(Panel)?$/ && webviewSection =~ /^liveWatch\\.root\\.(live|paused)$/",
 					"group": "1_edit@0"
@@ -747,6 +869,23 @@
 		"configuration": {
 			"title": "AURIX™ Debugger",
 			"properties": {
+				"aurix-debugger.numberFormat": {
+					"type": "string",
+					"enum": [
+						"decimal",
+						"hex",
+						"binary",
+						"both"
+					],
+					"enumDescriptions": [
+						"Integers in decimal: 42.",
+						"Integers in hex, padded to the width of the type: 0x0000002a.",
+						"Integers in binary, padded to the width of the type: 0b00101010.",
+						"Integers in decimal with the hex value after them: 42 (0x0000002a)."
+					],
+					"default": "decimal",
+					"markdownDescription": "How integers are shown in the Variables and Watch views, the Debug Console and the Live Watch. Pointers and registers are always hex; hovers show decimal and hex. A suffix in a watch expression wins: `counter,x` hex, `counter,d` decimal, `counter,b` binary. A Live Watch entry can have a format of its own (context menu, Display Format)."
+				},
 				"aurix-debugger.executePathMapper": {
 					"type": "boolean",
 					"default": true,

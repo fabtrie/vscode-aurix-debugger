@@ -3,6 +3,7 @@ Copyright (C) 2023 Intel Corporation
 SPDX-License-Identifier: MIT
 */
 import { SimpleCommand, TCFSymbolContextData } from "../tcf-all";
+import { defaultNumberFormat, NumberFormat } from "./format";
 
 export interface NameProvider {
     name(): string | undefined;
@@ -20,6 +21,12 @@ export interface ClientVariable extends RawValueProvider, NameProvider {
     displayValue(): Promise<string | undefined>;
 
     isRegister(): boolean;
+
+    /**
+     * How the integers of this variable and its children are shown; the default format (the
+     * `aurix-debugger.numberFormat` setting) when unset.
+     */
+    format?: NumberFormat;
 }
 
 export interface VariableHelper {
@@ -55,6 +62,7 @@ export abstract class AbstractVariable implements ClientVariable {
     valueProvider: RawValueProvider;
     nameProvider: NameProvider;
     register: boolean = false;
+    format?: NumberFormat;
 
     constructor(type: TCFSymbolContextData, symbolDetails: TCFSymbolContextData | undefined, nameProvider: NameProvider, valueProvider: RawValueProvider) {
         this.type = type;
@@ -73,6 +81,19 @@ export abstract class AbstractVariable implements ClientVariable {
 
     abstract getChildren(): Promise<ClientVariable[]>;
     abstract displayValue(): Promise<string | undefined>;
+
+    /** The format integers are shown in now: the variable's own or the default one. */
+    numberFormat(): NumberFormat {
+        return this.format ?? defaultNumberFormat();
+    }
+
+    /** Children take the format of their parent (`s,x` shows every member in hex). */
+    protected inheritFormat(children: ClientVariable[]): ClientVariable[] {
+        for (const c of children) {
+            c.format = this.format;
+        }
+        return children;
+    }
     isRegister(): boolean {
         return this.register;
     }

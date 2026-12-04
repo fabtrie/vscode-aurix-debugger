@@ -1,6 +1,6 @@
 # AURIX&trade; Debugger for VS Code
 
-> **Disclaimer:** A personal project, built and maintained by one developer in my own time. Not an official Infineon product and not affiliated with Infineon Technologies AG. No warranty, no promise of support or updates. Use it at your own risk.
+> **Enterprise support** is available: priority fixes, board bring-up, custom features and training. See [Enterprise support](#enterprise-support).
 
 VS Code extension for debugging Infineon AURIX&trade; TC3xx devices: the TriCore cores, the HSM (Cortex-M3), the standby controller (SCR) and the GTM MCS channels. Probes: Infineon miniWiggler/DAP or iSYSTEM BlueBox. AI assistants (MCP) and scripts can use the same debug session at the same time.
 
@@ -321,8 +321,22 @@ See [Building](docs/building.md).
 
 Based on [vscode-aurix-tcf-debugger](https://github.com/ZeZhan/vscode-aurix-tcf-debugger) by ZeZhan. Many thanks for creating it and making it available.
 
+## Enterprise support
+
+The extension and the debug server are free to use under the MIT License, as is and without warranty. For teams that need more, Fabian Triebsch offers enterprise support:
+
+- Priority bug fixes and maintenance
+- Bring-up of new boards and chips (configuration scripts and profiles)
+- Custom features
+- Integration help: CI, MCP and AI assistants, flashing
+- Training
+
+Support, maintenance and any guarantees are agreed individually. Contact: `<support contact>`.
+
 ## License
 
 The code in this repository, the extension and the `aurix-dbg` debug server, is released under the MIT License - see [`LICENSE`](LICENSE).
 
 The Infineon SVD files and the OpenOCD scripts under `vscode-aurix-tcf-debugger/bin/`, and the third-party code built into `aurix-dbg.exe`, keep their own licenses - see [`THIRD_PARTY_NOTICES.md`](vscode-aurix-tcf-debugger/THIRD_PARTY_NOTICES.md).
+
+AURIX&trade; and TriCore&trade; are trademarks of Infineon Technologies AG; iSYSTEM, BlueBox and winIDEA are trademarks of their respective owner. This project is independent and not affiliated with or endorsed by either.

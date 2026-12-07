@@ -1461,18 +1461,27 @@ function registerHubCommands(context: vscode.ExtensionContext): void {
 }
 
 async function ensureMemoryInspectorSettings(): Promise<void> {
+	const key = 'memory-inspector.debugTypes';
 	const cfg = vscode.workspace.getConfiguration();
 	const desiredDebugger = 'aurixdbg';
-	const currentTypes = cfg.get<string[]>('memory-inspector.debugTypes') ?? [];
-	const typeList = Array.isArray(currentTypes) ? currentTypes.slice() : [];
-	const needsType = !typeList.includes(desiredDebugger);
-	if (!needsType) {
+	const effective = cfg.get<string[]>(key);
+	if (Array.isArray(effective) && effective.includes(desiredDebugger)) {
 		return;
 	}
+	// Write to the user settings only: a workspace or folder setting lives in files under version
+	// control (.code-workspace, .vscode/settings.json) and would show up as a change in every repository.
+	// A list set by the workspace overrides the user value, so it is left to its owner.
+	const inspected = cfg.inspect<string[]>(key);
+	if (inspected?.workspaceValue !== undefined || inspected?.workspaceFolderValue !== undefined) {
+		agentOutput?.appendLine(`The workspace sets ${key} without '${desiredDebugger}': add it there for Memory Inspector variable support.`);
+		return;
+	}
+	const base = inspected?.globalValue ?? inspected?.defaultValue ?? [];
+	const typeList = Array.isArray(base) ? base.slice() : [];
 	try {
 		enforcingMemoryInspectorSettings = true;
 		typeList.push(desiredDebugger);
-		await cfg.update('memory-inspector.debugTypes', typeList, vscode.ConfigurationTarget.Workspace);
+		await cfg.update(key, typeList, vscode.ConfigurationTarget.Global);
 	} catch (e) {
 		agentOutput?.appendLine(`Failed to enforce memory-inspector settings: ${String(e)}`);
 	} finally {

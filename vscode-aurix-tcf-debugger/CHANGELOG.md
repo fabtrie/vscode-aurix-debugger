@@ -2,13 +2,18 @@
 
 All notable changes to the "AURIX™ Debugger" extension will be documented in this file.
 
-## Unreleased
+## 1.0.0
 
 ### Added
 
 - hexadecimal display: setting `aurix-debugger.numberFormat` (`decimal`, `hex`, `binary`, `both`) and **Display Numbers as Hexadecimal / Decimal** in the Variables and Watch views' context menus; hovers show decimal and hex
 - format suffixes in Watch, Debug Console and Live Watch expressions: `counter,x` hex, `counter,d` decimal, `counter,b` binary, also for struct members and array elements
 - Live Watch: **Display Format** per entry (Default, Decimal, Hexadecimal, Binary, Decimal and Hexadecimal), also for peripheral registers and fields
+
+### Changed
+
+- faster startup: the extension is bundled into one file
+- `aurixdbg` is added to `memory-inspector.debugTypes` in the user settings instead of the workspace settings, so `.code-workspace` and `.vscode/settings.json` files under version control are no longer changed; a list the workspace sets itself is left as it is
 
 ## 0.9.0
 

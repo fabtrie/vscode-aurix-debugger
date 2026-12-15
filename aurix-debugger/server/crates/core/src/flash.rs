@@ -1,10 +1,10 @@
 //! Flash banks (`flash bank`) and the AURIX TC3xx PFLASH/DFLASH driver (`tc3x_eflash`,
 //! also accepted as `aurix_eflash`).
 //!
-//! `write_image` programs PFLASH through the RAM flash loader on CPU0 ([`crate::flash_loader`])
-//! when it starts, otherwise it runs the DMU command sequences over the debug interface
-//! ([`Driver`]), as it always does for DFLASH. Either way it works per logical sector (PFLASH 16 KB,
-//! DFLASH 4 KB, or 2 KB in complement sensing mode):
+//! `write_image` programs through the RAM flash loader on CPU0 ([`crate::flash_loader`]) when
+//! it starts, otherwise it runs the DMU command sequences over the debug interface
+//! ([`Driver`]). Either way it works per logical sector (PFLASH 16 KB, DFLASH 4 KB, or 2 KB in
+//! complement sensing mode):
 //! - an erased sector is programmed directly; erased state is checked with the DMU
 //!   "verify erased" command, because reading erased PFLASH causes ECC bus errors,
 //! - a sector whose image pages already hold the image data is skipped,
@@ -105,7 +105,7 @@ pub struct Pflash {
 }
 
 impl Pflash {
-    fn page_size(&self) -> usize {
+    pub(crate) fn page_size(&self) -> usize {
         if self.dflash { DF_PAGE } else { PF_PAGE }
     }
 
@@ -720,10 +720,9 @@ struct Mode {
     incremental: bool,
 }
 
-/// The banks' part of `img`: PFLASH through the RAM flash loader if `flash loader` is on and it
-/// starts (once, at the first bank written; left in `loader` for the caller to stop), else through
-/// the DMU directly; DFLASH always through the DMU (the loader has only PFLASH sequences and waits
-/// for its next command meanwhile). All banks are checked before the first one is changed.
+/// The banks' part of `img`: through the RAM flash loader if `flash loader` is on and it starts
+/// (once, at the first bank written; left in `loader` for the caller to stop), else through the
+/// DMU directly. All banks are checked before the first one is changed.
 fn write_banks(cx: &Cx, img: &Image, banks: &[FlashBank], mode: Mode, loader: &mut Option<Loader>, stats: &mut WriteStats) -> Result<()> {
     let mut parts = Vec::new();
     for bank in banks {
@@ -745,34 +744,36 @@ fn write_banks(cx: &Cx, img: &Image, banks: &[FlashBank], mode: Mode, loader: &m
     }
     let mut tried = !cx.with(|c| c.flash_loader);
     for (bank, layout, hi) in parts {
-        if layout.dflash {
-            let pages = image_pages::<DF_PAGE>(img, bank.base, hi);
-            let sectors = image_sectors(bank, &layout, &pages);
-            write_bank_dmu(cx, bank, layout, &pages, &sectors, mode, stats)?;
-            continue;
-        }
-        let pages = image_pages::<PF_PAGE>(img, bank.base, hi);
-        let sectors = image_sectors(bank, &layout, &pages);
         if !tried {
             tried = true;
             *loader = Loader::start(cx)?;
+            stats.loader = loader.is_some();
         }
-        match loader.as_mut() {
-            Some(l) => {
-                stats.loader = true;
-                write_bank_loader(cx, l, bank, &layout, &pages, &sectors, mode, stats)?;
-            }
-            None => write_bank_dmu(cx, bank, layout, &pages, &sectors, mode, stats)?,
+        if layout.dflash {
+            write_pages(cx, bank, layout, &image_pages::<DF_PAGE>(img, bank.base, hi), mode, loader, stats)?;
+        } else {
+            write_pages(cx, bank, layout, &image_pages::<PF_PAGE>(img, bank.base, hi), mode, loader, stats)?;
         }
     }
     Ok(())
 }
 
-/// The logical sectors that hold the image's pages.
-fn image_sectors<const N: usize>(bank: &FlashBank, layout: &Pflash, pages: &Pages<N>) -> BTreeSet<u32> {
+/// Writes the image's pages of one bank, through the loader if there is one.
+fn write_pages<const N: usize>(
+    cx: &Cx,
+    bank: &FlashBank,
+    layout: Pflash,
+    pages: &Pages<N>,
+    mode: Mode,
+    loader: &mut Option<Loader>,
+    stats: &mut WriteStats,
+) -> Result<()> {
     let sectors: BTreeSet<u32> = pages.keys().map(|p| p - (p - bank.base) % layout.sector_size).collect();
     log_info!("{}: checking {} sectors for {} bytes of image data", bank.name, sectors.len(), pages.len() * N);
-    sectors
+    match loader {
+        Some(l) => write_bank_loader(cx, l, bank, &layout, pages, &sectors, mode, stats),
+        None => write_bank_dmu(cx, bank, layout, pages, &sectors, mode, stats),
+    }
 }
 
 fn progress(bank: &FlashBank, i: usize, n: usize) {
@@ -787,6 +788,12 @@ fn sector_unchanged<const N: usize>(io: &mut Io, pages: &Pages<N>, sector: u32, 
     sector_runs(pages, sector, size).iter().all(|(a, d)| io.read(seg_a(*a), d.len()).is_ok_and(|r| r == *d))
 }
 
+/// In complement sensing mode an erase check or a read may take a programmed sector for erased or
+/// unchanged (see the module): erased without asking where the caller allows it.
+fn always_erase(layout: &Pflash, mode: Mode) -> bool {
+    layout.complement && mode.erase
+}
+
 /// One sector at a time over the debug interface: erase check, erase if needed, program.
 fn write_bank_dmu<const N: usize>(
     cx: &Cx,
@@ -798,8 +805,7 @@ fn write_bank_dmu<const N: usize>(
     stats: &mut WriteStats,
 ) -> Result<()> {
     let size = layout.sector_size;
-    // An erase check or a read may take a programmed sector for erased or unchanged (see the module).
-    let always_erase = layout.complement && mode.erase;
+    let always_erase = always_erase(&layout, mode);
     for (i, &sector) in sectors.iter().enumerate() {
         let runs = sector_runs(pages, sector, size);
         let (unchanged, erased, bytes) = cx.with(|c| -> Result<(bool, bool, usize)> {
@@ -848,11 +854,11 @@ fn sector_ranges(sectors: &BTreeSet<u32>, size: u32) -> Vec<(u32, u32)> {
 
 /// The programmed `sectors` whose image pages already hold the image data, compared by the
 /// loader's checksums ([`Loader::checksum_runs`]) instead of reading the flash back.
-fn checksums_unchanged(
+fn checksums_unchanged<const N: usize>(
     cx: &Cx,
     l: &mut Loader,
     layout: &Pflash,
-    pages: &Pages<PF_PAGE>,
+    pages: &Pages<N>,
     sectors: &[u32],
 ) -> Result<BTreeSet<u32>> {
     // (sector, run address, run bytes, the image's sums) for every image run of the sectors.
@@ -875,21 +881,23 @@ fn checksums_unchanged(
 }
 
 /// Through the RAM flash loader: one blank check per run of sectors, erases of up to 512 KB per
-/// command, then the data in slots of 8 KB, while the loader works on the previous one.
+/// command, then the data in slots of 8 KB, while the loader works on the previous one. DFLASH is
+/// compared by reading it: erased it reads as zero without an ECC error (UM 6.3.3.2), and it is small.
 #[allow(clippy::too_many_arguments)]
-fn write_bank_loader(
+fn write_bank_loader<const N: usize>(
     cx: &Cx,
     l: &mut Loader,
     bank: &FlashBank,
     layout: &Pflash,
-    pages: &Pages<PF_PAGE>,
+    pages: &Pages<N>,
     sectors: &BTreeSet<u32>,
     mode: Mode,
     stats: &mut WriteStats,
 ) -> Result<()> {
     let size = layout.sector_size;
     let mut blank = BTreeSet::new();
-    for (first, n) in sector_ranges(sectors, size) {
+    let to_check = if always_erase(layout, mode) { BTreeSet::new() } else { sectors.clone() };
+    for (first, n) in sector_ranges(&to_check, size) {
         for (i, b) in l.blank_check(cx, layout, first, n)?.into_iter().enumerate() {
             if b {
                 blank.insert(first + i as u32 * size);
@@ -897,7 +905,7 @@ fn write_bank_loader(
         }
     }
     let programmed: Vec<u32> = sectors.difference(&blank).copied().collect();
-    let unchanged = match (mode.incremental, l.checksums()) {
+    let unchanged = match (mode.incremental && !layout.complement, l.checksums() && !layout.dflash) {
         (false, _) => BTreeSet::new(),
         (true, true) => checksums_unchanged(cx, l, layout, pages, &programmed)?,
         (true, false) => {

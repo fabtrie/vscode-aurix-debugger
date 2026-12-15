@@ -53,6 +53,11 @@ pub struct SimDmu {
     pub pflash_pages: std::collections::BTreeMap<u32, Vec<u8>>,
     /// The programmed 8-byte pages of DFLASH0 and DFLASH1; the rest reads as zero.
     pub dflash_pages: std::collections::BTreeMap<u32, [u8; 8]>,
+    /// Write Burst and Write Page commands done on the DFLASH.
+    pub dflash_bursts: usize,
+    pub dflash_writes: usize,
+    /// After this many more of them the DFLASH refuses to be changed (PROER).
+    pub dflash_lock_after: Option<usize>,
 }
 
 impl Default for SimDmu {
@@ -112,6 +117,9 @@ impl SimDmu {
             cpu_safety_endinit: false,
             pflash_pages: Default::default(),
             dflash_pages: Default::default(),
+            dflash_bursts: 0,
+            dflash_writes: 0,
+            dflash_lock_after: None,
         };
         s.install();
         s
@@ -423,13 +431,16 @@ impl SimDmu {
                 let n = if cmd == 0xA6 { 32 } else { 8 };
                 if !mode || page.len() != n || !a.is_multiple_of(n as u32) {
                     self.errsr |= SQER;
-                } else if self.dflash_locked(a) {
+                } else if self.dflash_locked(a) || self.dflash_lock_after.is_some_and(|n| n == 0) {
                     self.errsr |= PROER;
                 } else if self.dflash_pages.range(a..a + n as u32).next().is_some() {
                     self.errsr |= PVER;
                 } else {
                     let pages = page.chunks(8).enumerate().map(|(k, p)| (a + 8 * k as u32, p.try_into().unwrap()));
                     self.dflash_pages.extend(pages);
+                    self.dflash_bursts += (n == 32) as usize;
+                    self.dflash_writes += (n == 8) as usize;
+                    self.dflash_lock_after = self.dflash_lock_after.map(|n| n - 1);
                 }
             }
             // Verify Erased Logical Sector Range (PFLASH): EVER if programmed.

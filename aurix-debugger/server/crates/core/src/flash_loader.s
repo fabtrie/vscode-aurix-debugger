@@ -1,4 +1,4 @@
-; RAM flash loader for the AURIX TC3xx PFLASH (see flash_loader.rs, which embeds the bytes).
+; RAM flash loader for the AURIX TC3xx PFLASH and DFLASH (see flash_loader.rs, which embeds the bytes).
 ;
 ; Runs on CPU0 from its PSPR with interrupts disabled. The debugger sets A4 to the control block
 ; and A5, A6 to the two slots (in CPU0's DSPR, or behind the code in its PSPR), PSW to supervisor
@@ -21,9 +21,9 @@
 ;            +0x001C for the debugger (the next command); the debugger zeroes them and turns on
 ;            CCNT (CCTRL.CE) before the start
 ; Slot:
-;   +0x0000  command: 1 program, 2 erase, 3 blank check, 4 checksums
+;   +0x0000  command: 1 program PFLASH, 2 erase, 3 blank check, 4 checksums (PFLASH), 5 program DFLASH
 ;   +0x0004  address (non-cached, segment 0xA)
-;   +0x0008  count: program: bytes (multiple of 32); erase: logical sectors in one command;
+;   +0x0008  count: program: bytes (multiple of the page); erase: logical sectors in one command;
 ;            blank check: sectors, each checked with its own "verify erased" command;
 ;            checksums: runs
 ;   +0x000C  busy mask of the bank in DMU_HF_STATUS
@@ -112,6 +112,7 @@ poll:
         jeq     d1, 2, erase
         jeq     d1, 3, blank
         jeq     d1, 4, checksum
+        jeq     d1, 5, program_dflash
         mov     d0, 0x100               ; unknown command
         j       fail
 
@@ -137,22 +138,31 @@ erase_wait:
         jne     d0, 0, fail
         j       done
 
+; Programs D3 bytes at D2: D1 the Enter Page Mode key, D10 the page size, D11 the burst size.
 program:
-        jeq     d3, 0, done
-        mov     d0, 0x50                ; enter page mode (PFLASH)
-        st.w    [a12]0x5554, d0
+        mov     d1, 0x50                ; PFLASH
+        mov     d10, 32
+        mov     d11, 256
+        j       program_next
+program_dflash:
+        mov     d1, 0x5D                ; DFLASH (needs no Safety ENDINIT, which does no harm)
+        mov     d10, 8
+        mov     d11, 32
+program_next:
+        jeq     d3, 0, program_end
+        st.w    [a12]0x5554, d1         ; enter page mode
         dsync
 page_wait:
         ld.w    d0, [a13]0x10
         and     d0, d0, d6
         jne     d0, 0, page_wait
-        mov     d5, 32                  ; a page ...
+        mov     d5, d10                 ; a page ...
         mov     d7, 0xAA
-        and     d4, d2, 0xFF
+        addi    d4, d11, -1
+        and     d4, d2, d4
         jne     d4, 0, load
-        mov     d4, 256
-        jlt.u   d3, d4, load
-        mov     d5, 256                 ; ... or a burst: 256-byte aligned and 256 bytes left
+        jlt.u   d3, d11, load
+        mov     d5, d11                 ; ... or a burst: aligned to its size and that much left
         mov     d7, 0xA6
 load:
         mov     d4, d5
@@ -182,7 +192,10 @@ program_wait:
         jne     d0, 0, fail
         add     d2, d2, d5
         sub     d3, d3, d5
-        j       program
+        j       program_next
+program_end:
+        mov     d0, 0
+        j       done
 
 blank:
         ld.w    d5, [a7]0x10            ; sector size

@@ -758,9 +758,9 @@ Context IDs: chip `S0.D0`, core `S0.D0.C<coreid>`, stack frame `…C0.F<n>`.
 
 Commands (full syntax in [commands.md](docs/commands.md#flash)): `flash info|probe|erase_check|erase_sector|write_image|write_images|verify_image <bank> ...`, `verify_image`, `program <file> [preverify] [verify] [reset] [exit] [offset]`, `flash loader on|off`, `aurix_eflash fallback`.
 
-**RAM flash loader** (`flash loader on`, default; PFLASH only):
+**RAM flash loader** (`flash loader on`, default):
 - All cores are halted. `flash write_image(s)` copies a small loader to the start of cpu0's PSPR and its buffers to the start of its DSPR; cpu0 programs while the debugger moves data in 8 KB blocks.
-- Much faster than driving the DMU over the debug interface (about 3.7 KB/s there), most of all on the BlueBox.
+- Much faster than driving the DMU over the debug interface (about 3.7 KB/s there), most of all on the BlueBox. DFLASH on a TC375 Lite Kit: about 300 KB/s, 25-30 KB/s without the loader.
 - The loader turns off the CPU0 and safety watchdogs until the next reset. cpu0 gets its registers back; the RAM keeps the loader.
 - If it cannot start (no cpu0, RAM not writable, watchdogs that do not turn off), or with `flash loader off`, the driver runs the DMU sequences over the debug interface. The other `flash` commands always do.
 - Source: `crates/core/src/flash_loader.s` (Green Hills `astri -nooptimize`); the simulator executes it.
@@ -779,11 +779,11 @@ Images and banks:
 - UCB data in an image is skipped with a warning (with `unlock`: an error). Program UCBs with the `ucb` commands ([commands.md](docs/commands.md#user-configuration-blocks-ucb-tc3xx)).
 - **PFLASH layout** by `SCU_CHIPID.CHID`: TC36x/37x/38x/39x/3Ex from a table, like OpenOCD's `aurix_eflash`. Other TC3xx (e.g. TC33x, TC35x): common scheme with a warning (PFn at 0x80000000 + n × 3 MB, up to 3 MB, busy bit 2 + n). A `flash bank` may be smaller than its table entry.
 - **DFLASH:** DFLASH0 (0xAF000000, up to 1 MB) and DFLASH1 (0xAFC00000, 128 KB), same on all variants. `tc3xx_ocds.cfg` defines `dfls0` (where the chip's DF0 size is known, or `tc3xx_dflash0_size` is set; TC377: 256 KB) and `dfls1` (HSM data, 128 KB).
-  - Image data in a DFLASH bank is programmed with the rest, over the debug interface, in 8-byte pages: bytes the image leaves out of a page become 0, other pages stay erased.
+  - Image data in a DFLASH bank is programmed with the rest, in 8-byte pages: bytes the image leaves out of a page become 0, other pages stay erased.
   - A changed 4 KB sector is erased first. What the application stored there and the image does not contain is lost. To leave the DFLASH alone, set `tc3xx_dflash 0`: its data in an image is then skipped with a warning.
   - Complement sensing mode (PROCONUSR.MODE): 2 KB sectors, half the addresses; touched sectors are always erased and programmed, because an erase check or a read is not conclusive there.
   - Write protection by UCB_DFLASH (`ucb unlock DFLASH` disables it) or an HSM-exclusive DFLASH1 (HSMDX) fails the command before any bank is changed.
-  - Checked on a TC375 Lite Kit (both banks, single ended, the HSM halted for DFLASH1): about 0.2 s per 4 KB sector with erase and verify. Complement sensing mode and the protection checks: simulator only.
+  - Checked on a TC375 Lite Kit with and without the loader (both banks, single ended, the HSM halted for DFLASH1). Complement sensing mode and the protection checks: simulator only.
 
 ## Tests
 

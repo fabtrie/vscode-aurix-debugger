@@ -1024,7 +1024,7 @@ Show which sectors of a bank are erased.
 flash loader [on|off]
 ```
 
-Program PFLASH through the RAM flash loader on cpu0 (default on).
+Program PFLASH and DFLASH through the RAM flash loader on cpu0 (default on).
 
 Used by `flash write_image` and `flash write_images`. The loader runs from the start of cpu0's PSPR, with its buffers at the start of cpu0's DSPR; that RAM is overwritten. It disables the CPU0 and safety watchdogs until the next reset; cpu0's registers are restored afterwards. If the loader cannot start, the debugger programs the flash itself; `off` always does.
 

@@ -362,7 +362,7 @@ pub static ENTRIES: &[Entry] = &[
     e!(Flash, "flash banks", "", "List the flash banks (also `flash list`)."),
     e!(Flash, "flash info", "<bank>", "Probe a bank and show its geometry (also `flash probe`)."),
     e!(Flash, "flash erase_check", "<bank>", "Show which sectors of a bank are erased."),
-    e!(Flash, "flash loader", "[on|off]", "Program PFLASH through the RAM flash loader on cpu0 (default on).",
+    e!(Flash, "flash loader", "[on|off]", "Program PFLASH and DFLASH through the RAM flash loader on cpu0 (default on).",
         "Used by `flash write_image` and `flash write_images`. The loader runs from the start of cpu0's PSPR, with \
          its buffers at the start of cpu0's DSPR; that RAM is overwritten. It disables the CPU0 and safety watchdogs \
          until the next reset; cpu0's registers are restored afterwards. If the loader cannot start, the debugger \

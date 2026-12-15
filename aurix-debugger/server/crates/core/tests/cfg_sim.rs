@@ -1828,14 +1828,24 @@ fn flash_loader_uses_the_pspr_when_the_dspr_is_protected() {
     assert_eq!(with_sim(&s, |sim| sim.cpu0_fault.clone()), None);
 }
 
-/// DFLASH0 and DFLASH1 next to PFLASH in one image: 8-byte pages, 32-byte bursts, 4 KB sectors, over
-/// the debug interface while the RAM loader does the PFLASH.
+/// DFLASH0 and DFLASH1 next to PFLASH in one image: 8-byte pages, 32-byte bursts, 4 KB sectors.
 #[test]
 fn dflash_is_programmed_next_to_pflash() {
+    program_dflash(true);
+}
+
+/// The same over the debug interface.
+#[test]
+fn dflash_is_programmed_without_the_loader() {
+    program_dflash(false);
+}
+
+fn program_dflash(loader: bool) {
     use aurix_core::image::{Image, Section};
     let s = server();
     s.interp.eval("init").unwrap();
     s.interp.eval("halt").unwrap();
+    s.interp.eval(if loader { "flash loader on" } else { "flash loader off" }).unwrap();
     // Data the image does not touch: in a sector of its own, and in one that gets erased.
     with_sim(&s, |sim| {
         sim.dmu.dflash_pages.insert(0xAF00_2000, [7; 8]);
@@ -1850,19 +1860,18 @@ fn dflash_is_programmed_next_to_pflash() {
         ])
     };
     let before = loader_state(&s);
-    let file = hex_file("dflash-a", &image(1));
+    let file = hex_file(&format!("dflash-a-{loader}"), &image(1));
     // Single reads on the peripheral bus fail now and then after a reset (seen on a TC375).
     with_sim(&s, |sim| sim.flaky_reads.insert(aurix_core::ucb::SCU_CHIPID, 2));
     take_writes(&s);
     let out = s.interp.eval(&format!("flash write_images erase verify {file}")).unwrap();
     assert!(out.contains("4 sectors: 0 unchanged, 4 programmed (1 erased first)"), "{out}");
-    assert!(out.contains("(RAM loader)") && out.contains("verified 688 bytes"), "{out}");
+    assert!(out.contains("(RAM loader)") == loader && out.contains("verified 688 bytes"), "{out}");
     assert_eq!(loader_state(&s), before);
+    assert_eq!(with_sim(&s, |sim| sim.cpu0_fault.clone()), None);
     assert_eq!(with_sim(&s, |sim| sim.flaky_reads[&aurix_core::ucb::SCU_CHIPID]), 0);
-    let w = take_writes(&s);
-    let count = |cmd: u32| w.iter().filter(|x| **x == (0xAF00_AAA8, cmd)).count();
     // 0xF00..0x1098: 12 bursts and 3 pages, cut at the sector boundary; DF1: one burst.
-    assert_eq!((count(0xA6), count(0xAA)), (13, 3));
+    assert_eq!(with_sim(&s, |sim| (sim.dmu.dflash_bursts, sim.dmu.dflash_writes)), (13, 3));
     with_sim(&s, |sim| {
         let d = &sim.dmu.dflash_pages;
         assert_eq!(d.get(&0xAF00_2000), Some(&[7; 8]), "another sector keeps its data");
@@ -1876,22 +1885,54 @@ fn dflash_is_programmed_next_to_pflash() {
     assert!(out.contains("4 sectors: 4 unchanged") && out.contains("verified 0 bytes of the 0 programmed sectors"), "{out}");
     let mut changed = image(1);
     changed.sections.iter_mut().find(|x| x.addr == 0xAF00_0F04).unwrap().data[0] ^= 1;
-    let out = s.interp.eval(&format!("flash write_images erase incremental verify {}", hex_file("dflash-b", &changed))).unwrap();
+    let out = s.interp.eval(&format!("flash write_images erase incremental verify {}", hex_file(&format!("dflash-b-{loader}"), &changed))).unwrap();
     assert!(out.contains("4 sectors: 3 unchanged, 1 programmed (1 erased first)"), "{out}");
     assert!(out.contains("verified 252 bytes of the 1 programmed sectors"), "{out}");
 
-    // Without `erase` programmed sectors are refused; a DFLASH-only image needs no loader.
+    // Without `erase` programmed sectors are refused.
     let only = Image::from_sections(vec![Section { addr: 0xAF00_0F04, data: pattern(4, 5) }]);
-    let file = hex_file("dflash-only", &only);
+    let file = hex_file(&format!("dflash-only-{loader}"), &only);
     let e = s.interp.eval(&format!("catch {{flash write_image {file}}} e; set e")).unwrap();
     assert!(e.contains("sector 0xaf000000 is not erased"), "{e}");
     let out = s.interp.eval(&format!("program {file} verify")).unwrap();
-    assert!(out.contains("1 programmed (1 erased first)") && !out.contains("RAM loader") && out.contains("** Verified OK ** (16 bytes)"), "{out}");
+    assert!(out.contains("1 programmed (1 erased first)") && out.contains("RAM loader") == loader && out.contains("** Verified OK ** (16 bytes)"), "{out}");
 
     s.interp.eval("flash erase_sector dfls0 0 last").unwrap();
     assert!(with_sim(&s, |sim| sim.dmu.dflash_pages.range(..0xAFC0_0000).next().is_none()));
     assert_eq!(s.interp.eval("flash erase_check dfls0").unwrap(), "dfls0: 64 of 64 sectors erased");
     assert_eq!(s.interp.eval("flash erase_check dfls1").unwrap().lines().next().unwrap(), "dfls1: 31 of 32 sectors erased");
+    no_violations(&s);
+}
+
+/// A whole DFLASH0 through the loader: far fewer round trips than over the debug interface, and a
+/// program command the DMU refuses is reported with its address.
+#[test]
+fn flash_loader_programs_a_whole_dflash() {
+    use aurix_core::image::{Image, Section};
+    let s = server();
+    s.interp.eval("init").unwrap();
+    s.interp.eval("halt").unwrap();
+    let img = |seed: u32| Image::from_sections(vec![Section { addr: 0xAF00_0000, data: pattern(0x1_0000, seed) }]);
+    let mut execs = Vec::new();
+    for (mode, seed) in [("on", 1), ("off", 2)] {
+        s.interp.eval(&format!("flash loader {mode}")).unwrap();
+        let file = hex_file(&format!("dflash-full-{mode}"), &img(seed));
+        let e0 = with_sim(&s, |sim| sim.execs);
+        let out = s.interp.eval(&format!("flash write_images erase {file}")).unwrap();
+        execs.push(with_sim(&s, |sim| sim.execs) - e0);
+        assert!(out.contains("64 sectors: 0 unchanged, 64 programmed") && out.contains("262144 bytes written"), "{out}");
+        assert!(s.interp.eval(&format!("verify_image {file}")).unwrap().contains("verified 262144 bytes"));
+    }
+    assert!(execs[0] * 10 < execs[1], "round trips with the loader {}, without {}", execs[0], execs[1]);
+
+    // The DFLASH refuses a program command in the middle of the data.
+    s.interp.eval("flash loader on").unwrap();
+    s.interp.eval("flash erase_sector dfls0 0 last").unwrap();
+    with_sim(&s, |sim| sim.dmu.dflash_lock_after = Some(3));
+    let file = hex_file("dflash-full-fail", &img(3));
+    let e = s.interp.eval(&format!("catch {{flash write_images erase {file}}} e; set e")).unwrap();
+    assert!(e.contains("flash program at 0xaf000000 failed: protection error"), "{e}");
+    assert!(with_sim(&s, |sim| sim.halted[0] && sim.cpu0.is_none() && sim.cpu0_fault.is_none()));
     no_violations(&s);
 }
 
@@ -1929,10 +1970,16 @@ fn protected_dflash_fails_before_the_pflash_is_changed() {
 /// take programmed data for erased.
 #[test]
 fn dflash_in_complement_sensing_mode() {
+    complement_sensing(true);
+    complement_sensing(false);
+}
+
+fn complement_sensing(loader: bool) {
     use aurix_core::image::{Image, Section};
     let s = server();
     s.interp.eval("init").unwrap();
     s.interp.eval("halt").unwrap();
+    s.interp.eval(if loader { "flash loader on" } else { "flash loader off" }).unwrap();
     with_sim(&s, |sim| {
         sim.dmu.procon.insert(aurix_core::ucb::HF_PROCONUSR, 1);
         sim.dmu.dflash_pages.insert(0xAF00_1000, [7; 8]);
@@ -1942,6 +1989,7 @@ fn dflash_in_complement_sensing_mode() {
     let file = |name: &str, addr: u32| hex_file(name, &Image::from_sections(vec![Section { addr, data: pattern(10, 3) }]));
     let out = s.interp.eval(&format!("flash write_images erase incremental verify {}", file("dflash-c0", 0xAF00_0800))).unwrap();
     assert!(out.contains("1 programmed (1 erased first)") && out.contains("verified 40 bytes"), "{out}");
+    assert_eq!(out.contains("RAM loader"), loader, "{out}");
     assert_eq!(with_sim(&s, |sim| sim.dmu.dflash_pages.get(&0xAF00_1000).copied()), Some([7; 8]), "the next 2 KB sector is kept");
     let e = s.interp.eval(&format!("catch {{flash write_images erase {}}} e; set e", file("dflash-c1", 0xAF02_0000))).unwrap();
     assert!(e.contains("at or above 0xaf020000") && e.contains("only 128 KB"), "{e}");

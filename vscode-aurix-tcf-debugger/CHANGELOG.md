@@ -2,10 +2,21 @@
 
 All notable changes to the "AURIX™ Debugger" extension will be documented in this file.
 
-## Unreleased
+## 1.1.0
+
+### Added
+
+- data flash programming: DFLASH0 and DFLASH1 data in an image (`flashFiles`, `flash write_image`, `program`) is programmed with the rest, through the RAM flash loader; before, such an image failed after its program flash part was already written
+
+### Changed
+
+- an image with DFLASH data overwrites what the application stored in the 4 KB sectors that differ from it; `set tc3xx_dflash 0` in the board cfg leaves the data flash alone and skips the data with a warning
+- all flash banks are checked before the first one is changed: a DFLASH0 that is write protected by UCB_DFLASH or an HSM-exclusive DFLASH1 is an error before anything is erased or programmed
 
 ### Fixed
 
+- a flash command right after a reset could fail because a single read of the chip ID failed; the read is retried
+- erasing and erase checks of a DFLASH in complement sensing mode assumed 4 KB sectors instead of 2 KB
 - loading a large ORTI file took long (16 s for a file with 1766 spinlocks, now well under a second) and blocked Pause, stepping and all views meanwhile; it no longer reads the target
 
 ## 1.0.0

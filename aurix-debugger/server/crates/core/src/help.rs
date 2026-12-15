@@ -378,7 +378,8 @@ pub static ENTRIES: &[Entry] = &[
          PFLASH addresses (segment 0xA, e.g. the iLLD startup code at 0xA0000000) is programmed and verified at the \
          cached address of its bank (0x8...); the same bytes at both addresses are fine, different ones in one file \
          are an error. UCB data and data outside the flash banks (e.g. initialized RAM sections in a post-build HEX) \
-         are skipped with a warning; an image with no data in any flash bank is an error."),
+         are skipped with a warning; an image with no data in any flash bank is an error. DFLASH data is programmed \
+         where a `flash bank` covers it; the rest of a 4 KB DFLASH sector that has to be erased is lost."),
     e!(Flash, "flash verify_image", "<file> [<offset> [<type>]]", "Same as `verify_image`."),
     e!(Flash, "verify_image", "<file> [<offset> [<type>]]", "Compare an image with the target's memory."),
     e!(Flash, "program", "<file> [preverify] [verify] [reset] [exit] [<offset>]", "Reset, program and optionally verify, reset and exit (OpenOCD's `program`).",

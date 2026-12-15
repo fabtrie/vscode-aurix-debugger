@@ -95,7 +95,7 @@ Set as Tcl variables before the `script` line; those marked * may also be set af
 | `tc3xx_mcs_modules` * | GTM MCS modules to create `<chip>.mcs<m>.ch0..ch7` for, e.g. `{0 1}`. | `{}` |
 | `tc3xx_mcs_ramsize` | MCS RAM bytes per module. | 12 KB (TC37x) |
 | `tc3xx_scr_target` * | 1: create `<chip>.scr`, the standby controller (adapter `bluebox` or `tas_client`). The SCR must run in OCDS SoC DAP boot mode (started by the application or `tc3xx_scr_enable`). On a BlueBox it selects debug mode DAP Standard. | 0 |
-| `tc3xx_dflash` | 1: flash banks `dfls0` (DFLASH0) and `dfls1` (DFLASH1, HSM data). | 1 |
+| `tc3xx_dflash` | 1: flash banks `dfls0` (DFLASH0) and `dfls1` (DFLASH1, HSM data), to erase and program. 0: DFLASH data in an image is skipped with a warning. | 1 |
 | `tc3xx_dflash0_size` | DFLASH0 size in bytes; known for tc37x, other chips: set it or `dfls0` is left out. | |
 
 The FS26 settings (`sbc_rstb_wired`, `sbc_disarm_delay_ms`, ...) are listed at the top of

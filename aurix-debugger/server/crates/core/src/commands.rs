@@ -895,7 +895,11 @@ fn cmd_flash(cx: &Cx, a: &[&str]) -> CmdResult {
                 bank.driver,
                 p.base,
                 p.size,
-                if p.dflash { "DFLASH" } else { "PFLASH" },
+                match (p.dflash, p.complement) {
+                    (false, _) => "PFLASH",
+                    (true, false) => "DFLASH",
+                    (true, true) => "DFLASH in complement sensing mode",
+                },
                 p.size / p.sector_size,
                 p.sector_size / 1024,
                 p.phys_sector / 1024
@@ -1007,7 +1011,7 @@ fn cmd_flash(cx: &Cx, a: &[&str]) -> CmdResult {
                 // An incremental write has already compared all unchanged sectors with the image
                 // (including the padding of their pages): only the programmed ones are read back.
                 let (check, what) = if incremental {
-                    let parts = stats.programmed.iter().flat_map(|&s| img.within(s, s as u64 + flash::SECTOR_SIZE as u64).sections);
+                    let parts = stats.programmed.iter().flat_map(|&(s, size)| img.within(s, s as u64 + size as u64).sections);
                     (Image::from_sections(parts.collect()), format!(" of the {} programmed sectors", stats.programmed.len()))
                 } else {
                     (flash::flash_part(cx, &img).map_err(e2s)?, String::new())

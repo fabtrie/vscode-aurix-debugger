@@ -344,6 +344,8 @@ pub struct SimAdapter {
     /// RAM the application protects against the debugger: its writes there are dropped without an
     /// error (the bus error of a posted write does not reach the probe); the cores' writes land.
     pub debugger_dropped: Vec<std::ops::Range<u32>>,
+    /// Debugger reads of an address that still fail before one succeeds.
+    pub flaky_reads: HashMap<u32, u32>,
     /// The next reset deasserts that fail, as a TasServer refusing its reset `DEVICE_CONNECT`:
     /// the pending reset is dropped and the chip is not reset.
     pub deassert_fails: u32,
@@ -428,6 +430,7 @@ impl SimAdapter {
             cpu0_fault: None,
             wdt_stuck: false,
             debugger_dropped: Vec::new(),
+            flaky_reads: HashMap::new(),
             deassert_fails: 0,
             app: Some(SimApp::new()),
             fs26: None,
@@ -1132,6 +1135,11 @@ impl Adapter for SimAdapter {
             };
             if bridge_failed && (BRIDGE_BASE..BRIDGE_BASE + 0x2_0000).contains(&a) {
                 out.push(OpResult { err: PL0_ERR_DATA, bytes_ok: 0, data: vec![0; if write { 0 } else { len }] });
+                continue;
+            }
+            if let Some(n) = self.flaky_reads.get_mut(&a).filter(|n| !write && **n > 0) {
+                *n -= 1;
+                out.push(OpResult { err: PL0_ERR_DATA, bytes_ok: 0, data: vec![0; len] });
                 continue;
             }
             if let Some(r) = self.hsm_access(&op) {

@@ -1,6 +1,6 @@
-//! The DMU of the simulator, as far as the UCBs need it: the 48 UCBs, the host command sequences
+//! The DMU of the simulator, as far as the UCBs and flashing need it: the 48 UCBs, the host command sequences
 //! on them (erase, DFLASH page mode and Write Page, Disable/Resume Protection, Clear Status,
-//! Reset to Read, PFLASH "verify erased"), the access protection of CONFIRMED UCBs, the
+//! Reset to Read, "verify erased"), PFLASH and DFLASH erase and program, the access protection of CONFIRMED UCBs, the
 //! installation of `DMU_HF_CONFIRMx`/`PROCON*` at a reset, and an injected power cut after a
 //! number of erase/program commands (the UCBs then keep what was done so far).
 
@@ -8,6 +8,9 @@ use crate::ucb::{self, get32, put32, Content, State, CONFIRMED, COUNT, PW, SIZE,
 
 const CMD_LO: u32 = 0xAF00_0000;
 const CMD_HI: u32 = 0xAF10_0000;
+/// DFLASH1 (read only here: the host's command sequences go to the DFLASH0 range).
+const DF1_LO: u32 = 0xAFC0_0000;
+const DF1_HI: u32 = 0xAFC2_0000;
 const HF_STATUS: u32 = 0xF804_0010;
 const HF_ERRSR: u32 = 0xF804_0034;
 pub const SIM_CHIP_ID: u32 = 0x1020_7083;
@@ -27,6 +30,8 @@ pub struct SimDmu {
     /// Installed `PROCON*` registers (address, value).
     pub procon: std::collections::BTreeMap<u32, u32>,
     page_mode: bool,
+    /// Page mode was entered for the DFLASH.
+    page_dflash: bool,
     page: Vec<u8>,
     seq_addr: u32,
     seq_count: u32,
@@ -46,6 +51,8 @@ pub struct SimDmu {
     /// Data of the PFLASH pages programmed since (non-cached page address, 32 bytes each); it
     /// reads back at both the cached and the non-cached address, other PFLASH reads as zero.
     pub pflash_pages: std::collections::BTreeMap<u32, Vec<u8>>,
+    /// The programmed 8-byte pages of DFLASH0 and DFLASH1; the rest reads as zero.
+    pub dflash_pages: std::collections::BTreeMap<u32, [u8; 8]>,
 }
 
 impl Default for SimDmu {
@@ -92,6 +99,7 @@ impl SimDmu {
             errsr: 0,
             procon: Default::default(),
             page_mode: false,
+            page_dflash: false,
             page: Vec::new(),
             seq_addr: 0,
             seq_count: 0,
@@ -103,6 +111,7 @@ impl SimDmu {
             programmed_sectors: [0xA000_0000].into(),
             cpu_safety_endinit: false,
             pflash_pages: Default::default(),
+            dflash_pages: Default::default(),
         };
         s.install();
         s
@@ -180,11 +189,31 @@ impl SimDmu {
     }
 
     pub fn claims(addr: u32) -> bool {
-        (CMD_LO..CMD_HI).contains(&addr)
+        Self::in_dflash(addr)
             || (ucb::BASE as u64..ucb::END).contains(&(addr as u64))
             || matches!(addr, HF_STATUS | HF_ERRSR | ucb::HF_PROTECT | ucb::SCU_CHIPID)
             || ucb::HF_CONFIRM.contains(&addr)
             || ucb::INSTALLED.contains(&addr)
+    }
+
+    fn in_dflash(addr: u32) -> bool {
+        (CMD_LO..CMD_HI).contains(&addr) || (DF1_LO..DF1_HI).contains(&addr)
+    }
+
+    /// Logical sector size of the DFLASH bank at `a`: 2 KB in complement sensing mode (DFLASH0 only here).
+    fn dflash_sector(&self, a: u32) -> u32 {
+        let complement = a < CMD_HI && self.procon.get(&ucb::HF_PROCONUSR).is_some_and(|v| v & 3 != 0);
+        if complement { 0x800 } else { 0x1000 }
+    }
+
+    /// Whether the DMU refuses to change the DFLASH bank at `a` for the host (UM 6.5.4.2.2).
+    fn dflash_locked(&self, a: u32) -> bool {
+        let reg = |r| self.procon.get(&r).copied().unwrap_or(0);
+        if a < CMD_HI {
+            reg(ucb::HF_PROCONDF) & (1 << 31 | 1) != 0 && self.protect >> ucb::PRODISD & 1 == 0
+        } else {
+            reg(ucb::SP_PROCONHSMCFG) & 4 != 0
+        }
     }
 
     fn pair_state(&self, d: &ucb::UcbDef) -> State {
@@ -286,7 +315,10 @@ impl SimDmu {
                 let idx = ((a - ucb::BASE) / SIZE as u32) as usize;
                 get32(&self.ucb[idx], ((a - ucb::BASE) % SIZE as u32) as u16 & !3)
             }
-            a if (CMD_LO..CMD_HI).contains(&a) => 0,
+            a if Self::in_dflash(a) => {
+                let off = (a & 4) as usize;
+                self.dflash_pages.get(&(a & !7)).map_or(0, |p| u32::from_le_bytes(p[off..off + 4].try_into().unwrap()))
+            }
             a => self.procon.get(&a).copied().unwrap_or(0),
         })
     }
@@ -307,8 +339,9 @@ impl SimDmu {
                     self.pw_seq.clear();
                 }
                 0xF5 => self.protect = 0,
-                0x5D | 0x50 => {
+                key @ (0x5D | 0x50) => {
                     self.page_mode = true;
+                    self.page_dflash = key == 0x5D;
                     self.page.clear();
                 }
                 _ => self.errsr |= SQER,
@@ -365,6 +398,38 @@ impl SimDmu {
                     self.errsr |= SQER;
                 } else if self.pflash_pages.contains_key(&((a & 0x0FFF_FFFF) | 0xA000_0000)) {
                     self.errsr |= EVER;
+                }
+            }
+            // DFLASH: Verify Erased Logical Sector Range, Erase Logical Sector Range.
+            0x5F | 0x50 if Self::in_dflash(a) => {
+                let size = self.dflash_sector(a);
+                let range = a..a + self.seq_count * size;
+                if !a.is_multiple_of(size) || !(1..=256 * 1024 / size).contains(&self.seq_count) {
+                    self.errsr |= SQER;
+                } else if cmd == 0x5F {
+                    if self.dflash_pages.range(range).next().is_some() {
+                        self.errsr |= EVER;
+                    }
+                } else if self.dflash_locked(a) {
+                    self.errsr |= PROER;
+                } else {
+                    self.dflash_pages.retain(|p, _| !range.contains(p));
+                }
+            }
+            // DFLASH: Write Page (8 bytes), Write Burst (32 bytes).
+            0xAA | 0xA6 if Self::in_dflash(a) => {
+                let page = std::mem::take(&mut self.page);
+                let mode = std::mem::take(&mut self.page_mode) && self.page_dflash;
+                let n = if cmd == 0xA6 { 32 } else { 8 };
+                if !mode || page.len() != n || !a.is_multiple_of(n as u32) {
+                    self.errsr |= SQER;
+                } else if self.dflash_locked(a) {
+                    self.errsr |= PROER;
+                } else if self.dflash_pages.range(a..a + n as u32).next().is_some() {
+                    self.errsr |= PVER;
+                } else {
+                    let pages = page.chunks(8).enumerate().map(|(k, p)| (a + 8 * k as u32, p.try_into().unwrap()));
+                    self.dflash_pages.extend(pages);
                 }
             }
             // Verify Erased Logical Sector Range (PFLASH): EVER if programmed.

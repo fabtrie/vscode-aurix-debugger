@@ -1054,7 +1054,7 @@ flash write_images [erase] [incremental] [unlock] [verify] [-offset <offset>] [-
 
 Program several images in one go.
 
-The files are merged first (later files win), so a file cannot erase what an earlier one programmed into a shared sector. `-offset` and `-type` apply to the file that follows them. Data linked to the non-cached PFLASH addresses (segment 0xA, e.g. the iLLD startup code at 0xA0000000) is programmed and verified at the cached address of its bank (0x8...); the same bytes at both addresses are fine, different ones in one file are an error. UCB data and data outside the flash banks (e.g. initialized RAM sections in a post-build HEX) are skipped with a warning; an image with no data in any flash bank is an error.
+The files are merged first (later files win), so a file cannot erase what an earlier one programmed into a shared sector. `-offset` and `-type` apply to the file that follows them. Data linked to the non-cached PFLASH addresses (segment 0xA, e.g. the iLLD startup code at 0xA0000000) is programmed and verified at the cached address of its bank (0x8...); the same bytes at both addresses are fine, different ones in one file are an error. UCB data and data outside the flash banks (e.g. initialized RAM sections in a post-build HEX) are skipped with a warning; an image with no data in any flash bank is an error. DFLASH data is programmed where a `flash bank` covers it; the rest of a 4 KB DFLASH sector that has to be erased is lost.
 
 ### `flash verify_image`
 

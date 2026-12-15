@@ -26,7 +26,7 @@ Settings (before `tc3xx_ocds.cfg` unless noted):
 | HSM as a debug core | `set tc3xx_hsm_target 1` | Halted and resumed with the TriCore cores. Also in `configCommands`. |
 | Peripheral suspend (after `tc3xx_ocds.cfg`) | `suspend add cores`, `suspend add EVADC`, `suspend add GPT120 hard`, `suspend add GTM off` | SVD names. For peripherals whose timeouts or safety checks reset the board after a halt. None unless listed. |
 | Multi-core (after `tc3xx_ocds.cfg`) | `ocds sync none`, `ocds step single` | Default: all cores halt, resume and step together. `ocds sync none`: each core runs alone. `ocds step single`: only the stepping core steps. |
-| Data flash banks | `set tc3xx_dflash0_size <bytes>` | `dfls0` and `dfls1` are defined for erasing (`flash erase_sector dfls0 0 last`). The DFLASH0 size is known for TC37x; set it for other chips. |
+| Data flash banks | `set tc3xx_dflash0_size <bytes>` | `dfls0` and `dfls1` are defined for programming DFLASH data in `flashFiles` and for erasing (`flash erase_sector dfls0 0 last`). The DFLASH0 size is known for TC37x; set it for other chips. `set tc3xx_dflash 0` defines neither bank: DFLASH data in an image is then skipped. |
 
 - **Other SBC or external watchdog:** write a policy file `<name>_sbc.cfg` with a `<name>_setup` proc, plugged in through `reset_hook`, `halt_check_hook` and target events. Use `fs26_sbc.cfg` as the template.
 - **HSM:** nothing to set for an application whose startup waits for the HSM. After a halting reset the debugger releases the HSM if it boots. If the HSM firmware has closed its debug access, it cannot be released and the debugger says so: use a running reset.

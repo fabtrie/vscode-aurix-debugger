@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use crate::adapter::Io;
 use crate::ctx::Cx;
 use crate::error::{other, usage, Error, Result};
-use crate::flash::{self, DMU_HF_ERRSR, DMU_HF_STATUS, ERR_MASK, ERR_PROER, ERR_SQER, KEY, KEY_CLEAR_STATUS, KEY_RESET_TO_READ, LOAD_PAGE, SEQ_ADDR, SEQ_CMD, SEQ_COUNT};
+use crate::flash::{self, DMU_HF_ERRSR, DMU_HF_STATUS, ERR_MASK, ERR_PROER, ERR_SQER, KEY, KEY_CLEAR_STATUS, KEY_PAGE_MODE_DFLASH, KEY_RESET_TO_READ, LOAD_PAGE, SEQ_ADDR, SEQ_CMD, SEQ_COUNT};
 use crate::image::Image;
 use crate::target::TargetState;
 use crate::ucb::{self, get32, put32, words, Access, Class, Content, Kind, Readout, Staged, State, UcbDef, CONF, CONFIRMED, PW, SIZE, UCBS, UNLOCKED};
@@ -1350,7 +1350,6 @@ fn take(cx: &Cx, target: &str, from_device: bool) -> Result<String> {
 // --- DMU ---------------------------------------------------------------------------------------
 
 const UCB_BUSY_BIT: u32 = 0; // UCBs are part of DFLASH0 (D0BUSY).
-const KEY_PAGE_MODE_DFLASH: u32 = 0x5D;
 const KEY_RESUME_PROTECTION: u32 = 0xF5;
 const DISABLE_PROTECTION: u32 = flash::CMD + 0x553C;
 const UCB_TIMEOUT: Duration = Duration::from_secs(5);

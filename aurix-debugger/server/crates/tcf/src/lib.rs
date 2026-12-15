@@ -114,6 +114,9 @@ pub struct Shared {
     /// The loaded ORTI file with its attributes planned, shared by every frontend. Handed out as
     /// an `Arc` so reading a large object table does not hold the lock while it talks to the core.
     pub orti: Mutex<Option<Arc<orti::Awareness>>>,
+    /// Loads of an ORTI file started, and the one `orti` is from ([`Shared::store_orti`]).
+    orti_started: AtomicU64,
+    orti_stored: AtomicU64,
     /// The running task profiler, while one is started.
     pub profile: Mutex<Option<Arc<profile::Profile>>>,
     /// The last program recording, decoded with its register replay.
@@ -142,6 +145,23 @@ impl Shared {
         for w in chans {
             w.send(msg);
         }
+    }
+
+    /// The start of a load of an ORTI file, for [`Self::store_orti`].
+    pub fn orti_ticket(&self) -> u64 {
+        self.orti_started.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Makes `aw` the session's OS awareness. Loads run beside each other (a thread each), so one
+    /// that finishes after a load started later is refused: the last file asked for stays.
+    pub fn store_orti(&self, ticket: u64, aw: orti::Awareness) -> Result<(), String> {
+        let mut slot = self.orti.lock().unwrap();
+        if self.orti_stored.load(Ordering::Relaxed) > ticket {
+            return Err(format!("{}: another ORTI file was loaded meanwhile", aw.file.display()));
+        }
+        self.orti_stored.store(ticket, Ordering::Relaxed);
+        *slot = Some(Arc::new(aw));
+        Ok(())
     }
 
     pub fn subscribe(&self) -> Receiver<SessionEvent> {
@@ -395,6 +415,8 @@ pub fn session(handle: ServerHandle) -> Arc<Shared> {
         marker_sent: AtomicU64::new(0),
         exprs: Mutex::new(ExprTable::default()),
         orti: Mutex::new(None),
+        orti_started: AtomicU64::new(0),
+        orti_stored: AtomicU64::new(0),
         profile: Mutex::new(None),
         trace: Mutex::new(None),
         reverse_cache: Mutex::new(HashMap::new()),

@@ -49,7 +49,7 @@ pub use awareness::{Awareness, PlannedObject};
 pub use lex::{line_col, LexError};
 pub use model::{AttrDecl, AttrKind, AttrValue, EnumEntry, EnumValue, Object, ObjectDecl, OrtiFile, Version};
 pub use parse::{parse, ParseError};
-pub use resolve::{plan, value, value_live, Attribute, Plan, Read, Shown, Snapshot};
+pub use resolve::{plan, value, Attribute, EnumTable, Plan, Shown};
 pub use stack::{measure as measure_stacks, Direction, StackUsage};
 
 #[cfg(test)]

@@ -1306,14 +1306,14 @@ impl DebuggerApi for CoreApi {
         if !path.is_file() {
             return Err(ApiError::not_found(format!("no such file: {}", req.file)));
         }
+        let ticket = self.session.orti_ticket();
         let (target_name, syms) = self.orti_symbols(req.target.as_deref())?;
 
         // On an API thread: parsing and planning walk DWARF for every attribute, which takes long
         // enough that doing it on the core thread would stall run control.
-        let mut t = CoreTarget::new(&self.handle);
-        let aw = Awareness::load(&path, syms, &mut t).map_err(ApiError::bad_request)?;
+        let aw = Awareness::load(&path, syms).map_err(ApiError::bad_request)?;
         let info = os_info(&aw, Some(target_name));
-        *self.session.orti.lock().unwrap() = Some(Arc::new(aw));
+        self.session.store_orti(ticket, aw).map_err(ApiError::failed)?;
         Ok(info)
     }
 
@@ -1351,7 +1351,7 @@ impl DebuggerApi for CoreApi {
                 if live_only && !a.plan.is_live() {
                     continue;
                 }
-                let (value, number, link, error) = match aw.read(&req.kind, a, &mut t) {
+                let (value, number, link, error) = match aw.read(a, &mut t) {
                     Ok(bytes) => {
                         let s = a.show(&bytes);
                         (s.text, s.number, s.link, None)

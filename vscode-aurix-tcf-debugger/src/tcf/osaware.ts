@@ -38,7 +38,7 @@ export interface OsInfo {
 	Cores?: number;
 	Target?: string | null;
 	Types?: OsTypeInfo[];
-	/** Attributes that have not resolved yet, with the reason. */
+	/** Attributes that do not resolve against the symbols, with the reason. */
 	Errors?: string[];
 }
 

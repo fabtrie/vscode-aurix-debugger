@@ -571,7 +571,7 @@ for o in dbg.os_objects("TASK", live_only=True).objects:
 - `CTYPE` and `ENUM` values are code, `STRING` values are text.
 - **Priority enums are an inverse map:** the target holds an ordinal; the enumerator name is the priority to display. `vs_HomePriorityInt` is the raw field.
 - **Enumerator values are often addresses** (`"IdleTask_OsCore0" = "&OsCfg_Trace_IdleTask_OsCore0"`), resolved at load: this turns a pointer into a task name and a `link` to that object.
-- An ORTI file can be loaded before the board is powered; `errors` lists what has not resolved yet.
+- **Loading reads nothing from the target**, so the board can be running, halted or without power. `errors` lists the attributes whose expression does not resolve against the symbols. A mistake behind the first read of a computed one (`OsState == 2 ? misspelled : 0`) is reported as the `error` of its value instead.
 
 **Stack coverage.** `os_stacks` (REST) / `getStacks` (TCF) report how much of each OS stack was ever used (from `SIZE`, `BASEADDRESS`, `STACKDIRECTION`, `FILLPATTERN`).
 - On demand only (it reads the untouched part of each stack). `names` narrows it to the stacks you need.
@@ -742,7 +742,7 @@ Locator, ContextQuery, RunControl (suspend/resume, instruction and source steps)
 
 | Command | Arguments | Reply |
 |---|---|---|
-| `load` | `<file>`, `<target>` or null | the `getInfo` reply |
+| `load` | `<file>`, `<target>` or null | the `getInfo` reply, once the file is loaded. Commands sent behind it are answered meanwhile (with the OS state from before): wait for the reply before a command that needs the file. Of several loads the last one sent stays, an older one that finishes later fails |
 | `getInfo` | — | `{Loaded, File, Implementation, Version, Cores, Types[{Name, Description, Count, Attributes[{Name, Description, Kind, PerCore, Live}]}], Errors}` |
 | `getObjects` | `<kind>`, `<name>` or null, `<liveOnly>` | `{Kind, Objects[{Name, Attributes[{Name, Core?, Value, Number?, Link?, Error?}]}], Reads}` |
 | `getRunning` | — | `{Cores[{Core, CoreId, Task, Priority, Isr, LastError}], Reads}` (called on every stop to name threads by task; a few reads) |

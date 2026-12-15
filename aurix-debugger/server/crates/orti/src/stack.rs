@@ -62,7 +62,7 @@ fn as_u32(bytes: &[u8]) -> u32 {
 fn number(aw: &Awareness, kind: &str, obj: &str, attr: &str, t: &mut dyn Target) -> Result<u32, String> {
     let o = aw.objects_of(kind).find(|o| o.name == obj).ok_or_else(|| format!("no {kind} named {obj}"))?;
     let a = o.attrs.iter().find(|a| a.name == attr).ok_or_else(|| format!("{obj} has no {attr}"))?;
-    Ok(as_u32(&aw.read(kind, a, t)?))
+    Ok(as_u32(&aw.read(a, t)?))
 }
 
 /// Reads one attribute of an object as text.

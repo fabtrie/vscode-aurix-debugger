@@ -2,6 +2,12 @@
 
 All notable changes to the "AURIX™ Debugger" extension will be documented in this file.
 
+## Unreleased
+
+### Fixed
+
+- loading a large ORTI file took long (16 s for a file with 1766 spinlocks, now well under a second) and blocked Pause, stepping and all views meanwhile; it no longer reads the target
+
 ## 1.0.0
 
 ### Added

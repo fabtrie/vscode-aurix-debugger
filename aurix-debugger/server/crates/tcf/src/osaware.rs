@@ -20,11 +20,11 @@
 //! ```
 
 use std::path::Path;
-use std::sync::Arc;
+use std::time::Instant;
 
 use serde_json::{json, Map, Value};
 
-use aurix_core::ops;
+use aurix_core::{log_info, ops};
 use orti::{Attribute, Awareness, PlannedObject};
 use symbols::expr::{SymbolRef, Target};
 
@@ -57,8 +57,12 @@ impl Target for OsTarget<'_> {
 }
 
 /// Parses an ORTI file and plans it against the symbols of `target` (the first core with symbols
-/// when it is `None`), then stores it on the session.
-pub fn load(sh: &Shared, file: &str, target: Option<&str>) -> Result<Value, String> {
+/// when it is `None`), then stores it on the session. `ticket` is from [`Shared::orti_ticket`].
+///
+/// Reads only the file and the symbols, not the target. A large file still takes a while: not on
+/// a thread that runs the commands of a connection.
+pub fn load(sh: &Shared, ticket: u64, file: &str, target: Option<&str>) -> Result<Value, String> {
+    let t0 = Instant::now();
     let path = Path::new(file);
     if !path.is_file() {
         return Err(format!("no such file: {file}"));
@@ -78,10 +82,11 @@ pub fn load(sh: &Shared, file: &str, target: Option<&str>) -> Result<Value, Stri
         })
         .ok_or("no symbols loaded for any core")?;
 
-    let mut t = OsTarget { sh, reads: 0 };
-    let aw = Awareness::load(path, syms, &mut t)?;
+    let aw = Awareness::load(path, syms)?;
     let info = info_json(&aw, Some(&name));
-    *sh.orti.lock().unwrap() = Some(Arc::new(aw));
+    let objects = aw.objects.len();
+    sh.store_orti(ticket, aw)?;
+    log_info!("ORTI: loaded {file} in {:.1}s ({objects} objects)", t0.elapsed().as_secs_f32());
     Ok(info)
 }
 
@@ -133,13 +138,13 @@ fn info_json(aw: &Awareness, target: Option<&str>) -> Value {
     })
 }
 
-fn attribute_json(aw: &Awareness, kind: &str, a: &Attribute, t: &mut OsTarget) -> Value {
+fn attribute_json(aw: &Awareness, a: &Attribute, t: &mut OsTarget) -> Value {
     let mut m = Map::new();
     m.insert("Name".into(), json!(a.name));
     if let Some(c) = a.index {
         m.insert("Core".into(), json!(c));
     }
-    match aw.read(kind, a, t) {
+    match aw.read(a, t) {
         Ok(bytes) => {
             let s = a.show(&bytes);
             m.insert("Value".into(), json!(s.text));
@@ -158,9 +163,9 @@ fn attribute_json(aw: &Awareness, kind: &str, a: &Attribute, t: &mut OsTarget) -
     Value::Object(m)
 }
 
-fn object_json(aw: &Awareness, kind: &str, o: &PlannedObject, live_only: bool, t: &mut OsTarget) -> Value {
+fn object_json(aw: &Awareness, o: &PlannedObject, live_only: bool, t: &mut OsTarget) -> Value {
     let attrs: Vec<Value> =
-        o.attrs.iter().filter(|a| !live_only || a.plan.is_live()).map(|a| attribute_json(aw, kind, a, t)).collect();
+        o.attrs.iter().filter(|a| !live_only || a.plan.is_live()).map(|a| attribute_json(aw, a, t)).collect();
     json!({ "Name": o.name, "Attributes": attrs })
 }
 
@@ -175,7 +180,7 @@ pub fn objects(sh: &Shared, kind: &str, name: Option<&str>, live_only: bool) -> 
     let objects: Vec<Value> = aw
         .objects_of(kind)
         .filter(|o| name.is_none_or(|n| n == o.name))
-        .map(|o| object_json(&aw, kind, o, live_only, &mut t))
+        .map(|o| object_json(&aw, o, live_only, &mut t))
         .collect();
     Ok(json!({ "Kind": kind, "Objects": objects, "Reads": t.reads }))
 }
@@ -204,7 +209,7 @@ pub fn running(sh: &Shared) -> Result<Value, String> {
                 "RUNNINGISR2" => "Isr",
                 _ => "LastError",
             };
-            match aw.read("OS", a, &mut t) {
+            match aw.read(a, &mut t) {
                 Ok(b) => {
                     let s = a.show(&b);
                     // The core id is for matching a debug target, so it goes out as the number;

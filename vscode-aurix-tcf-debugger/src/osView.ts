@@ -166,7 +166,7 @@ export class OsViewProvider implements vscode.TreeDataProvider<Node>, vscode.Dis
 						`- File: \`${n.info.File ?? '?'}\``,
 						`- Semantics: ORTI ${n.info.Version ?? '?'}${n.info.Version === '2.3' ? ' (unofficial SMP extension)' : ''}`,
 						`- Resolved against: ${n.info.Target ?? 'the first core with symbols'}`,
-						n.info.Errors?.length ? `- ${n.info.Errors.length} attribute(s) not resolved yet` : '',
+						n.info.Errors?.length ? `- ${n.info.Errors.length} attribute(s) not resolved against the symbols` : '',
 					]
 						.filter(Boolean)
 						.join('\n'),

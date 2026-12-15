@@ -539,12 +539,12 @@ pub fn register_number(name: &str) -> Option<u16> {
     }
 }
 
-pub struct Eval<'a, T: Target> {
+pub struct Eval<'a, T: Target + ?Sized> {
     pub syms: &'a Symbols,
     pub target: &'a mut T,
 }
 
-impl<'a, T: Target> Eval<'a, T> {
+impl<'a, T: Target + ?Sized> Eval<'a, T> {
     pub fn new(syms: &'a Symbols, target: &'a mut T) -> Self {
         Eval { syms, target }
     }

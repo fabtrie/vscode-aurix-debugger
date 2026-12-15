@@ -162,11 +162,34 @@ impl Channel {
                 let (service, command) = (f[2].as_str(), f[3].as_str());
                 let args = Args(&f[4..]);
                 log_debug!("TCF <- {service}.{command} {:?}", &f[4..]);
+                if (service, command) == ("AurixOS", "load") {
+                    return self.load_orti(token, &args);
+                }
                 let reply = self.dispatch(service, command, &args);
                 self.reply(token, service, command, reply);
             }
             Some("E") | Some("F") | Some("R") | Some("N") | Some("P") => {}
             _ => log_warn!("TCF: ignoring malformed message {f:?}"),
+        }
+    }
+
+    /// `AurixOS.load`, on a thread of its own and answered when it is done: the commands behind it
+    /// (a suspend, the reads of a view) do not wait for a large file.
+    fn load_orti(&self, token: &str, a: &Args) {
+        let (file, target) = match (a.string(0), a.opt_string(1)) {
+            (Ok(f), Ok(t)) => (f, t),
+            (Err(e), _) | (_, Err(e)) => return self.reply(token, "AurixOS", "load", Err(e)),
+        };
+        // Taken here: the order of the commands decides which file stays.
+        let ticket = self.shared.orti_ticket();
+        let ch = Channel { shared: self.shared.clone(), id: self.id, writer: self.writer.clone() };
+        let tk = token.to_string();
+        let started = thread::Builder::new().name("orti-load".into()).spawn(move || {
+            let r = osaware::load(&ch.shared, ticket, &file, target.as_deref());
+            ch.reply(&tk, "AurixOS", "load", r.map(|v| vec![String::new(), v.to_string()]).map_err(|e| err(ERR_OTHER, e)));
+        });
+        if let Err(e) = started {
+            self.reply(token, "AurixOS", "load", Err(err(ERR_OTHER, format!("cannot start the load: {e}"))));
         }
     }
 
@@ -210,12 +233,6 @@ impl Channel {
 
     fn dispatch(&self, service: &str, command: &str, a: &Args) -> Reply {
         match (service, command) {
-            ("AurixOS", "load") => {
-                let file = a.string(0)?;
-                let target = a.opt_string(1)?;
-                let v = osaware::load(&self.shared, &file, target.as_deref()).map_err(|e| err(ERR_OTHER, e))?;
-                Ok(vec![String::new(), v.to_string()])
-            }
             ("AurixOS", "getInfo") => Ok(vec![String::new(), osaware::info(&self.shared).to_string()]),
             ("AurixOS", "getObjects") => {
                 let kind = a.string(0)?;

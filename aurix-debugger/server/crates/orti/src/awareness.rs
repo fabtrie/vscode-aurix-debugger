@@ -1,16 +1,17 @@
 //! The ORTI file a session has loaded, and every attribute planned against the symbols.
 //!
 //! Planning is the expensive half - each attribute is parsed as a C expression and evaluated
-//! against DWARF - so it happens once, when the file is loaded. A refresh afterwards is only the
-//! reads the plans name.
+//! against DWARF - so it happens once, when the file is loaded. It needs the symbols only: the
+//! target is read when somebody looks at a value.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use symbols::expr::Target;
 use symbols::Symbols;
 
-use crate::resolve::{plan, value_live, Attribute};
+use crate::resolve::{plan, value, Attribute, EnumTable};
 
 /// One object instance with its attributes planned.
 pub struct PlannedObject {
@@ -33,16 +34,14 @@ pub struct Awareness {
 impl Awareness {
     /// Parses an ORTI file and plans every attribute against `syms`.
     ///
-    /// `target` is read from while planning, to learn which branch of each conditional attribute
-    /// is live and therefore which addresses to sample. A target that cannot be read is not an
-    /// error: those attributes are recorded with their reason and planned again on first use, so
-    /// loading an ORTI file before the board is powered still works.
-    pub fn load(path: &Path, syms: Arc<Symbols>, target: &mut dyn Target) -> Result<Awareness, String> {
+    /// The target is not read, so it can be running, halted or without power.
+    pub fn load(path: &Path, syms: Arc<Symbols>) -> Result<Awareness, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let file = crate::parse(&text).map_err(|e| format!("{}:{e}", path.display()))?;
 
         let mut objects = Vec::with_capacity(file.objects.len());
         let mut errors = Vec::new();
+        let mut tables: HashMap<(&str, &str), Arc<EnumTable>> = HashMap::new();
         for obj in &file.objects {
             let Some(decl) = file.decl(&obj.type_name) else {
                 errors.push(format!("{} {}: no declaration for this object type", obj.type_name, obj.name));
@@ -54,7 +53,8 @@ impl Awareness {
                     errors.push(format!("{} {}.{}: not declared", obj.type_name, obj.name, a.name));
                     continue;
                 };
-                let planned = plan(&syms, target, d, a.index, &a.value);
+                let enums = tables.entry((&decl.name, &d.name)).or_insert_with(|| Arc::new(EnumTable::new(&syms, d)));
+                let planned = plan(&syms, d, enums, a.index, &a.value);
                 if let Some(e) = &planned.error {
                     errors.push(format!("{} {}.{}: {e}", obj.type_name, obj.name, a.name));
                 }
@@ -69,25 +69,48 @@ impl Awareness {
         self.objects.iter().filter(move |o| o.type_name == type_name)
     }
 
-    /// Reads one attribute, planning it again first if the plan never worked.
-    ///
-    /// The retry is what makes loading an ORTI file against an unpowered board harmless: the
-    /// attribute is planned properly the first time somebody actually looks at it.
-    pub fn read(&self, decl_type: &str, attr: &Attribute, target: &mut dyn Target) -> Result<Vec<u8>, String> {
-        if attr.error.is_none() {
-            return value_live(&self.syms, target, attr);
-        }
-        let d = self.orti.decl(decl_type).and_then(|d| d.attr(&attr.name)).ok_or("no declaration")?;
-        let fresh = plan(&self.syms, target, d, attr.index, &attr.raw);
-        match fresh.error {
-            Some(e) => Err(e),
-            None => value_live(&self.syms, target, &fresh),
+    /// Reads one attribute from the target; an attribute that could not be planned says why.
+    pub fn read(&self, attr: &Attribute, target: &mut dyn Target) -> Result<Vec<u8>, String> {
+        match &attr.error {
+            Some(e) => Err(e.clone()),
+            None => value(&self.syms, target, attr),
         }
     }
+}
 
-    /// Reads that a full refresh of one object type would make, ignoring coalescing. Reported so
-    /// a caller can see what a panel costs before opening it.
-    pub fn live_reads(&self, type_name: &str) -> u32 {
-        self.objects_of(type_name).flat_map(|o| o.attrs.iter()).filter(|a| a.plan.is_live()).map(|a| a.plan.reads().len() as u32).sum()
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file names every spinlock in the enumerators of each spinlock's attribute: with a table
+    /// per object, 1766 of them took 16 s to load and 400 MB to keep.
+    #[test]
+    fn objects_of_one_type_share_the_enumerator_tables() {
+        let lock = |n: u32| format!("LOCK L{n} {{ NEXT = \"L{n}_Dyn\"; TYPE = \"prose\"; }};");
+        let text = format!(
+            r#"IMPLEMENTATION X {{ LOCK {{
+                 ENUM "void *" [ "L1" : L1 = "&L1_Cfg", "L2" : L2 = "&L2_Cfg", "none" = "0x0" ] NEXT, "Next";
+                 STRING TYPE, "Type";
+               }}, "Locks"; }};
+               {} {}"#,
+            lock(1),
+            lock(2)
+        );
+        let path = std::env::temp_dir().join(format!("aurix-orti-share-{}.ort", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        let globals = [("L1_Cfg", 0x8000_0000), ("L2_Cfg", 0x8000_0010), ("L1_Dyn", 0x7000_0000), ("L2_Dyn", 0x7000_0010)];
+        let syms = Symbols::from_tables(Path::new("t"), vec![], globals.map(|(n, a)| (n.to_string(), a)).to_vec(), vec![], vec![]);
+        let aw = Awareness::load(&path, Arc::new(syms)).unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        assert!(aw.errors.is_empty(), "{:?}", aw.errors);
+        let next: Vec<&Attribute> = aw.objects.iter().map(|o| &o.attrs[0]).collect();
+        assert_eq!(next.len(), 2);
+        assert!(Arc::ptr_eq(&next[0].enums, &next[1].enums));
+        let shown = next[1].show(&0x8000_0010u32.to_le_bytes());
+        assert_eq!((shown.text.as_str(), shown.link.as_deref()), ("L2", Some("L2")));
+        assert_eq!(next[0].show(&[0; 4]).text, "none");
+        // Another attribute of the same objects has its own (here: empty) table.
+        assert!(aw.objects[0].attrs[1].enums.names.is_empty());
     }
 }

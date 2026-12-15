@@ -181,7 +181,8 @@ impl Tcf {
         Tcf { w: s, rx, events: Vec::new(), token: 0 }
     }
 
-    fn command(&mut self, service: &str, command: &str, args: &[Value]) -> Vec<String> {
+    /// Sends a command without waiting for its reply; returns its token.
+    fn send(&mut self, service: &str, command: &str, args: &[Value]) -> String {
         self.token += 1;
         let token = self.token.to_string();
         let mut msg = Vec::new();
@@ -191,6 +192,22 @@ impl Tcf {
         }
         msg.extend_from_slice(&[3, 1]);
         self.w.write_all(&msg).unwrap();
+        token
+    }
+
+    /// The next reply, whichever command it answers: its token and fields.
+    fn next_reply(&mut self) -> (String, Vec<String>) {
+        loop {
+            let m = self.rx.recv_timeout(Duration::from_secs(60)).expect("TCF reply");
+            if m[0] == "R" {
+                return (m[1].clone(), m[2..].to_vec());
+            }
+            self.events.push(m);
+        }
+    }
+
+    fn command(&mut self, service: &str, command: &str, args: &[Value]) -> Vec<String> {
+        let token = self.send(service, command, args);
         loop {
             let m = self.rx.recv_timeout(Duration::from_secs(10)).expect("TCF reply");
             if m[0] == "R" && m[1] == token {
@@ -480,7 +497,7 @@ fn trace(http: &Http, vs: &mut Tcf) {
     let cfg = json!({ "kind": "data", "ranges": [{ "start": "0x70000100", "len": 16 }] });
     let chk = http.ok("POST", "/api/v1/trace/check", Some(cfg.clone()));
     assert_eq!(chk["data"]["Resources"]["DtuComparators"], 1, "{chk}");
-    let (status, bad) = http.request("POST", "/api/v1/trace/check", Some(json!({ "kind": "program", "core": 1 })), &[]);
+    let (status, bad) = http.request("POST", "/api/v1/trace/check", Some(json!({ "kind": "program", "core": 3 })), &[]);
     assert_eq!(status, 400, "{bad}");
 
     http.ok("POST", "/api/v1/trace/arm", Some(cfg));
@@ -604,6 +621,45 @@ fn reverse(http: &Http, vs: &mut Tcf, c0: &str) {
     let r = vs.command("AurixReverse", "disable", &[]);
     assert_eq!(r[0], "", "{r:?}");
     assert_eq!(http.ok("GET", "/api/v1/reverse", None)["data"]["Enabled"], false);
+}
+
+/// A large ORTI file loads beside the other commands of the connection: what is sent behind it (a
+/// suspend, a read) is answered first. Of two loads, the one sent last stays.
+fn orti_load_does_not_block(http: &Http, vs: &mut Tcf, c0: &str) {
+    let dir = std::env::temp_dir().join(format!("aurix-orti-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let elf = dir.join("orti.elf");
+    std::fs::write(&elf, dwarf_elf(&[("g_state", 0x7000_0400, false)])).unwrap();
+    http.ok("POST", "/api/v1/symbols", Some(json!({ "files": [tcl_path(elf)] })));
+    let write = |name: &str, tasks: usize| {
+        let mut text = "IMPLEMENTATION X { TASK { CTYPE \"int\" STATE, \"State\"; }, \"Tasks\"; };\n".to_string();
+        for i in 0..tasks {
+            text += &format!("TASK T{i} {{ STATE = \"g_state == 2 ? 0 : 1\"; }};\n");
+        }
+        let p = dir.join(name);
+        std::fs::write(&p, text).unwrap();
+        tcl_path(p)
+    };
+    let (big, small) = (write("big.ort", 50_000), write("small.ort", 1));
+
+    let load = vs.send("AurixOS", "load", &[json!(big), Value::Null]);
+    let behind = [
+        vs.send("RunControl", "getState", &[json!(c0)]),
+        vs.send("Memory", "get", &[json!(c0), json!(0x7000_0400), json!(1), json!(4), json!(0)]),
+        vs.send("AurixOS", "load", &[json!(small), Value::Null]),
+    ];
+    let mut replies: Vec<(String, Vec<String>)> = (0..4).map(|_| vs.next_reply()).collect();
+    let (token, last) = replies.pop().unwrap();
+    assert_eq!(token, load, "the big load held up the commands behind it");
+    assert!(last[0].contains("another ORTI file"), "{last:?}");
+    for t in &behind {
+        assert!(replies.iter().any(|(token, _)| token == t), "no reply to {t}: {replies:?}");
+    }
+    let r = vs.command("AurixOS", "getInfo", &[]);
+    let info: Value = serde_json::from_str(&r[1]).unwrap();
+    assert!(info["File"].as_str().unwrap().ends_with("small.ort"), "{info}");
+    assert_eq!(info["Types"][0]["Count"], 1);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn launch_steps(http: &Http) {
@@ -2173,6 +2229,7 @@ fn rest_mcp_and_tcf_share_one_session() {
     trace(&http, &mut vs);
     reverse(&http, &mut vs, &c0);
     launch_steps(&http);
+    orti_load_does_not_block(&http, &mut vs, &c0);
 
     // Web pages of other sites must not drive the debugger.
     let (status, _) = http.request("POST", &format!("/api/v1/targets/{CPU0}/halt"), None, &[("Origin", "http://evil.example")]);

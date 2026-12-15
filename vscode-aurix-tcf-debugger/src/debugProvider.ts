@@ -2615,7 +2615,7 @@ export class AurixTCFDebugSession extends LifetimeDebugSession {
 		this.sendResponse(response);
 		void this.showExistingExternalBreakpoints();
 		// After the symbols are in place: the attribute expressions are resolved against them.
-		void this.loadOrtiFromLaunchConfig(this.launchArgs?.ortiFile);
+		this.ortiLoad = this.loadOrtiFromLaunchConfig(this.launchArgs?.ortiFile);
 		void this.armTraceFromLaunchConfig(this.launchArgs?.trace);
 		void this.enableReverseFromLaunchConfig(this.launchArgs?.reverse);
 	}
@@ -2709,6 +2709,9 @@ export class AurixTCFDebugSession extends LifetimeDebugSession {
 			return;
 		}
 		const { Auto: auto, Steps: steps, ...config } = cfg as TraceConfig;
+		if (config.Context) {
+			await this.ortiLoad;
+		}
 		if (auto) {
 			try {
 				await this.tcfClient.sendCommand(new TraceCommand('auto', { Config: { Stop: 'halt', ...config }, Steps: steps === true }));
@@ -5027,6 +5030,11 @@ export class AurixTCFDebugSession extends LifetimeDebugSession {
 
 	/** Set once an ORTI file is loaded, so the views and thread naming stop asking. */
 	private ortiLoaded = false;
+	/**
+	 * The load in progress, or the last one. The server answers other commands while it loads, so
+	 * whatever needs the OS objects waits for this first. Never rejects.
+	 */
+	private ortiLoad: Promise<void> = Promise.resolve();
 	/** The running task per AUTOSAR core id, refreshed on each stop. */
 	private ortiRunning = new Map<number, string>();
 	private ortiRunningAt = 0;
@@ -5134,6 +5142,10 @@ export class AurixTCFDebugSession extends LifetimeDebugSession {
 			return;
 		}
 
+		if (command.startsWith('aurix/os') && command !== 'aurix/osLoad') {
+			await this.ortiLoad;
+		}
+
 		if (command === 'aurix/osInfo') {
 			try {
 				response.body = await this.tcfClient.sendCommand(new GetInfoOsCommand());
@@ -5146,7 +5158,9 @@ export class AurixTCFDebugSession extends LifetimeDebugSession {
 
 		if (command === 'aurix/osLoad') {
 			try {
-				const info = await this.tcfClient.sendCommand(new LoadOsCommand(String(args?.file ?? ''), args?.target));
+				const load = this.tcfClient.sendCommand(new LoadOsCommand(String(args?.file ?? ''), args?.target));
+				this.ortiLoad = load.then(() => undefined, () => undefined);
+				const info = await load;
 				this.ortiLoaded = info.Loaded === true;
 				response.body = info;
 				this.sendResponse(response);
@@ -5185,6 +5199,9 @@ export class AurixTCFDebugSession extends LifetimeDebugSession {
 					: op === 'regs' ? { At: args?.at, Scope: args?.scope }
 					: op === 'find' ? { Query: String(args?.query ?? ''), From: args?.from, Back: Boolean(args?.back), Scope: args?.scope }
 					: undefined;
+				if (args?.config?.Context) {
+					await this.ortiLoad;
+				}
 				response.body = await this.tcfClient.sendCommand(new TraceCommand(op, arg));
 				this.sendResponse(response);
 			} catch (e) {

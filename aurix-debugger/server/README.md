@@ -600,7 +600,7 @@ for o in dbg.os_objects("TASK", live_only=True).objects:
 | `winidea-sdk` | Bindings to the winIDEA SDK (`isystemConnect.dll`), loaded at runtime ([README](crates/winidea-sdk/README.md)). |
 | `jimtcl` | Builds Jim Tcl 0.83 from the upstream release. |
 | `jim` | Safe `Interp` API over Jim Tcl. |
-| `openocd-tcl` | Fetches OpenOCD's Tcl scripts (pinned commit of the tricore-oss fork) into `target/openocd-tcl/`; used by the tests and packaged with the extension. |
+| `openocd-tcl` | Fetches OpenOCD's Tcl scripts (pinned commit of the tricore-oss fork, with corrections: `PATCHES` in its `build.rs`) into `target/openocd-tcl/`; used by the tests and packaged with the extension. |
 | `core` (aurix-core) | Adapter trait and drivers, TriCore target (OCDS, halt/resume/step, triggers, TL1), OpenOCD command set and events, reset sequence, polling, DAQ, CSA unwinder, flash driver, image loader. |
 | `symbols` | DWARF (GHS DWARF 2, GCC): functions, globals, line table, types, locals with location lists, C expression evaluator with assignment. |
 | `mcds` | miniMCDS trace: register setup, message framing, data and program trace decoders, program flow reconstruction. |

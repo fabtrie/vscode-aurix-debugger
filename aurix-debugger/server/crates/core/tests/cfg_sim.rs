@@ -1447,6 +1447,25 @@ fn generic_setup_follows_the_target_cfg() {
     assert!(i.eval("flash banks").unwrap().contains("dfls1") && !i.eval("flash banks").unwrap().contains("dfls0"));
 }
 
+/// The TC38x target cfg expects the TC38x's JTAG ID. Upstream has the one of the TC39x B-step, the
+/// build of `openocd-tcl` corrects it.
+#[test]
+fn tc38x_cfg_expects_the_tc38x_id() {
+    if openocd_tcl::COMMIT.is_empty() {
+        return; // OPENOCD_TCL_DIR: scripts used as they are, without the correction.
+    }
+    let init = |device_id: u32| {
+        let s = Server::new();
+        s.cx().with(|c| c.search_dirs.push(PathBuf::from(openocd_tcl::TCL_DIR)));
+        s.interp.eval_global("adapter driver sim; script target/infineon/tc38x.cfg").unwrap();
+        with_sim(&s, |sim| sim.device_id = device_id);
+        ops::init(&s.cx()).map_err(|e| e.to_string())
+    };
+    init(0x1020_6083).unwrap();
+    let e = init(0x2020_5083).unwrap_err();
+    assert!(e.contains("device reports ID 0x20205083, expected 0x10206083 -"), "{e}");
+}
+
 /// The cfg drives OCDS itself on the TAS and simulator backends, and steps
 /// aside on one whose probe owns OCDS -- without losing the target topology.
 mod backend_guard {

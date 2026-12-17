@@ -19,12 +19,14 @@ from Infineon's AURIX TC3xx user manual.
 ### OpenOCD Tcl scripts
 
 `bin/openocd/tcl/` contains the configuration scripts (board, target, interface
-and helper files) of OpenOCD, taken unmodified from the TriCore fork at
-https://github.com/tricore-oss/openocd. They are licensed under the GNU General
+and helper files) of OpenOCD, taken from the TriCore fork at
+https://github.com/tricore-oss/openocd. One file is modified:
+`target/infineon/tc38x.cfg` has the JTAG ID of the TC38x instead of the TC39x
+(changed 2026-12-17, marked in the file). They are licensed under the GNU General
 Public License, version 2 or later, unless a file states otherwise in its SPDX
 header. The license texts are included in `bin/openocd/COPYING` and
-`bin/openocd/LICENSES/`; the exact source commit is pinned in
-`aurix-debugger/server/crates/openocd-tcl/build.rs`.
+`bin/openocd/LICENSES/`; the exact source commit and the
+modification are in `aurix-debugger/server/crates/openocd-tcl/build.rs`.
 
 ## Third-party code in `aurix-dbg.exe`
 

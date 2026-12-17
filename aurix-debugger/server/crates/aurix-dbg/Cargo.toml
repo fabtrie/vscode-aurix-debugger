@@ -21,6 +21,5 @@ api = ["dep:api"]
 # End-to-end tests of the hub with real worker processes (tests/hub.rs).
 hub.workspace = true
 api-spec.workspace = true
-openocd-tcl.workspace = true
 serde_json.workspace = true
 tungstenite = "0.29"

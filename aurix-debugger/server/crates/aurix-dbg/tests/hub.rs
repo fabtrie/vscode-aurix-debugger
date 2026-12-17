@@ -154,7 +154,6 @@ fn start(port: u16) -> Running {
     let cfg = HubConfig {
         port,
         worker: Some(PathBuf::from(env!("CARGO_BIN_EXE_aurix-dbg"))),
-        tcl_dir: Some(PathBuf::from(openocd_tcl::TCL_DIR)),
         ..HubConfig::default()
     };
     hub::start_background(cfg).unwrap()
@@ -178,14 +177,13 @@ fn hub_sessions_end_to_end() {
     let profiles = hub::paths::profiles_dir();
     std::fs::create_dir_all(&profiles).unwrap();
     let commands = vec![
-        "script board/infineon/kit_a2g_tc375_lite.cfg".to_string(),
         aurix_core::sim::SIM_BOARD_SETTINGS.to_string(),
         format!("script {}", tcl_path(repo().join("tc37x_fs26_example.cfg"))),
         "hsm ready_ms 0".to_string(),
     ];
-    let profile = json!({ "connect": { "commands": commands.clone(), "adapter": "sim" }, "launch": { "reset": { "halt": true }, "stop_on_entry": true } });
+    let profile = json!({ "connect": { "device": "TC37x", "commands": commands.clone(), "adapter": "sim" }, "launch": { "reset": { "halt": true }, "stop_on_entry": true } });
     let toml_text = format!(
-        "[connect]\ncommands = {}\nadapter = \"sim\"\n\n[launch]\nreset = {{ halt = true }}\nstop_on_entry = true\n",
+        "[connect]\ndevice = \"TC37x\"\ncommands = {}\nadapter = \"sim\"\n\n[launch]\nreset = {{ halt = true }}\nstop_on_entry = true\n",
         serde_json::to_string(&commands).unwrap()
     );
     std::fs::write(profiles.join("sim.toml"), toml_text).unwrap();
@@ -352,7 +350,11 @@ fn hub_sessions_end_to_end() {
     assert_eq!(info["session"], id3.as_str(), "{info}");
 
     // --- A board that does not come up: the error carries the log ---------------------------------
-    let (err, e) = mcp.call("open_session", json!({ "connect": { "commands": ["script no/such/board.cfg"], "adapter": "sim" } }));
+    let (err, e) = mcp.call("open_session", json!({ "connect": { "adapter": "sim" } }));
+    assert!(err && e.to_string().contains("`connect.device` is missing"), "{e}");
+    let (err, e) = mcp.call("open_session", json!({ "connect": { "device": "TC27x", "adapter": "sim" } }));
+    assert!(err && e.to_string().contains("unknown device 'TC27x'"), "{e}");
+    let (err, e) = mcp.call("open_session", json!({ "connect": { "device": "TC37x", "commands": ["script no/such/board.cfg"], "adapter": "sim" } }));
     assert!(err, "{e}");
     let msg = e.as_str().unwrap_or_default();
     assert!(msg.contains("ended before it was connected") && msg.contains("no/such/board.cfg"), "{msg}");

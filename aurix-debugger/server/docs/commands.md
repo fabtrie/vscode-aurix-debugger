@@ -101,7 +101,7 @@ adapter driver <name>
 
 Select the probe driver: `tas_client`, `sim`, `winidea`, `bluebox`.
 
-`tas_client` talks to a TasServer (miniWiggler, DAS), `winidea` drives a winIDEA instance through its SDK, `bluebox` talks to an iSYSTEM BlueBox over USB without winIDEA, `sim` is the built-in simulated TC37x. The server's `--adapter` option overrides the cfg's choice. Must come before the driver's own commands.
+`tas_client` talks to a TasServer (miniWiggler, DAS), `winidea` drives a winIDEA instance through its SDK, `bluebox` talks to an iSYSTEM BlueBox over USB without winIDEA, `sim` is the built-in simulated TC37x. Default `tas_client`. The server's `--adapter` option overrides the cfg's choice. Must come before the driver's own commands.
 
 ### `adapter name`
 
@@ -129,7 +129,7 @@ adapter speed [<kHz>]
 
 Set the DAP clock; without an argument, show it.
 
-Applies at once when given after `init`. The BlueBox rounds down to 100 MHz divided by an integer (1 to 25 MHz).
+Default 5000. Applies at once when given after `init`. The BlueBox rounds down to 100 MHz divided by an integer (1 to 25 MHz).
 
 ### `adapter serial`
 
@@ -992,7 +992,9 @@ Same as `tricore`, for the SCR.
 flash bank <name> <driver> <base> <size> <chip_width> <bus_width> <target> [<option> ...]
 ```
 
-Declare a flash bank (drivers `tc3x_eflash`, `aurix_eflash`).
+Declare a flash bank (drivers `tc3x_eflash`, `aurix_eflash`), or replace the one of that name.
+
+The device setting declares all banks of the chip; a board cfg needs this only for other sizes.
 
 ### `flash banks`
 
@@ -1529,6 +1531,8 @@ script <file>
 ```
 
 Run a Tcl file, looked up in the search directories.
+
+`fs26_sbc.cfg` is part of the server. `tc3xx_ocds.cfg` is too, but already loaded for the device: loading a copy is an error.
 
 ### `find`
 

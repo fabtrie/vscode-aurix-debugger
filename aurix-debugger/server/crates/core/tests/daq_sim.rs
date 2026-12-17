@@ -594,9 +594,8 @@ fn board_server() -> Server {
     let s = Server::new();
     s.cx().with(|c| {
         c.adapter_override = Some("sim".into());
-        c.search_dirs.push(std::path::PathBuf::from(openocd_tcl::TCL_DIR));
     });
-    s.interp.eval_global("script board/infineon/kit_a2g_tc375_lite.cfg").unwrap();
+    aurix_core::cfgs::load_device(&s.cx(), "TC37x").unwrap();
     s.interp.eval_global(aurix_core::sim::SIM_BOARD_SETTINGS).unwrap();
     s.interp.eval_global(&format!("script {}", jim::quote(&path(repo.join("tc37x_fs26_example.cfg"))))).unwrap();
     s.interp.eval_global("hsm ready_ms 0").unwrap();

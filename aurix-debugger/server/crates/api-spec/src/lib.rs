@@ -37,16 +37,16 @@ the launch steps of a VS Code launch configuration: symbols, flash, reset, break
 a function. The session operations take a `session` (ID or name); it can be left out while \
 exactly one session is open.
 
-A board without a profile needs cfg scripts: `reference` (topic `cfg`) explains how to write a \
-board cfg and a profile, and serves the Tcl command reference and the aurix-dbg scripts to copy. \
-It needs no session.
+A board without a profile needs its `device` (e.g. `TC38x`) and, if it has special settings such as \
+a safety SBC, a board cfg: `reference` (topic `cfg`) explains how to write it and a profile, and \
+serves the Tcl command reference. It needs no session.
 
 Every client shares a session with the others: actions taken here are reflected in a connected \
 VS Code debug session (TCF) and the other way round, e.g. a breakpoint set here shows up there \
 and a halt from VS Code is seen in `wait_state` and the event stream. A client that needs the \
 target to itself takes the control lease (`acquire_control`).
 
-Targets are named as in the OpenOCD configuration (e.g. `tc37x.cpu0`); `targets` lists them. \
+Targets are named after the device (e.g. `tc37x.cpu0`); `targets` lists them. \
 Addresses accept numbers or strings in decimal or `0x` hex; memory contents are hex strings.";
 
 /// Revision of the API reported by `info`, raised whenever an operation or a field is added or
@@ -71,7 +71,8 @@ Addresses accept numbers or strings in decimal or `0x` hex; memory contents are 
 /// `list_globals` `search` pages, to show the matches as a tree.
 /// 16: `trace_calls` (a program recording as calls with their task or ISR), `context` in the
 /// trace configuration.
-pub const API_VERSION: u32 = 16;
+/// 17: `device` in `connect`, required: it sets up the cores and flash in place of OpenOCD's scripts.
+pub const API_VERSION: u32 = 17;
 
 /// Largest memory transfer of one `read_memory` / `write_memory` call in bytes. One call occupies
 /// the debug core while it runs; larger transfers are split by the client.

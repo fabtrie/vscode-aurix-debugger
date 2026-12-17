@@ -1,4 +1,4 @@
-//! Loads the real OpenOCD board cfg and tc37x_fs26_example.cfg (with tc3xx_ocds.cfg and fs26_sbc.cfg)
+//! Sets up the device as a session does and loads tc37x_fs26_example.cfg (with fs26_sbc.cfg)
 //! against the simulated TC37x and checks the event-driven register sequences and the FS26 attach and
 //! reset flows.
 
@@ -25,12 +25,11 @@ fn server_with_mcs(mcs: bool) -> Server {
     let s = Server::new();
     s.cx().with(|c| {
         c.adapter_override = Some("sim".into());
-        c.search_dirs.push(PathBuf::from(openocd_tcl::TCL_DIR));
     });
     if mcs {
         s.interp.eval_global("set tc3xx_mcs_modules {0 1}").unwrap();
     }
-    s.interp.eval_global("script board/infineon/kit_a2g_tc375_lite.cfg").unwrap();
+    aurix_core::cfgs::load_device(&s.cx(), "TC37x").unwrap();
     s.interp.eval_global(aurix_core::sim::SIM_BOARD_SETTINGS).unwrap();
     s.interp
         .eval_global(&format!("script {}", jim::quote(&tcl_path(repo().join("tc37x_fs26_example.cfg")))))
@@ -88,16 +87,18 @@ fn pos(w: &[(u32, u32)], item: (u32, u32)) -> usize {
 fn loads_real_cfg_and_inits() {
     let s = server();
     let i = &s.interp;
+    // The cores and the PFLASH are there for the board cfg; the rest follows its settings at init.
+    assert_eq!(i.eval("target names").unwrap(), "tc37x.cpu0 tc37x.cpu1 tc37x.cpu2");
+    assert_eq!(i.eval("flash banks").unwrap().lines().count(), 2);
+    i.eval("init").unwrap();
     let names = i.eval("target names").unwrap();
     assert!(names.starts_with("tc37x.cpu0 tc37x.cpu1 tc37x.cpu2 tc37x.hsm tc37x.mcs0.ch0 tc37x.mcs0.ch1"), "{names}");
     assert!(names.ends_with("tc37x.mcs1.ch7"), "{names}");
     assert_eq!(i.eval("target current").unwrap(), "tc37x.cpu0");
-    // pfls0/1 from the target cfg, dfls0/1 from tc37x_fs26_example.cfg.
     assert_eq!(i.eval("flash banks").unwrap().lines().count(), 4);
     assert_eq!(i.eval("tc37x.cpu1 cget -dbgbase").unwrap(), "0xf8820000");
     // The FS26 policy watches cpu0; the chip mechanics are the server's.
     assert_eq!(i.eval("tc37x.cpu0 cget -event examine-end").unwrap().trim(), "sbc_on_examine");
-    i.eval("init").unwrap();
     let w = take_writes(&s);
     assert!(w.contains(&(0xF000_0494, 0xB000_003F)), "CBS_TL1ST not written: {w:08x?}");
     assert!(w.contains(&(0xF000_0498, 2)), "CBS_TLCHE not written");
@@ -838,9 +839,9 @@ const HSM_DHCSR: u32 = 0xF005_EDF0;
 fn hsm_is_examined_through_the_debug_window() {
     let s = server();
     let i = &s.interp;
+    i.eval("init").unwrap();
     assert_eq!(i.eval("tc37x.hsm cget -type").unwrap(), "cortex_m");
     assert_eq!(i.eval("tc37x.hsm cget -coreid").unwrap(), "6");
-    i.eval("init").unwrap();
     assert_eq!(i.eval("tc37x.hsm was_examined").unwrap(), "1");
     assert_eq!(i.eval("tc37x.hsm curstate").unwrap(), "running");
     assert_eq!(i.eval("tc37x.hsm cortex_m tl1_halt").unwrap(), "tl1_halt on");
@@ -1419,51 +1420,170 @@ fn mcs_halt_all_handler_pulses_tl1_only_for_breakpoints() {
     assert!(take_writes(&s).contains(&(CBS_TLC, 0x30)));
 }
 
-/// tc3xx_ocds.cfg takes the cores and their registers from the target cfg: TC39x with six cores,
-/// CPU5 at dbgbase 0xF88C0000, and an MCS RAM size for the module.
+/// The device's file gives the cores and flash: TC39x with six cores, CPU5 at dbgbase 0xF88C0000.
+/// Settings made after the shared cfg take effect at init.
 #[test]
-fn generic_setup_follows_the_target_cfg() {
+fn generic_setup_follows_the_device() {
     aurix_core::log::set_debug_level(1);
     let s = Server::new();
-    s.cx().with(|c| c.search_dirs.push(PathBuf::from(openocd_tcl::TCL_DIR)));
+    s.cx().with(|c| c.adapter_override = Some("sim".into()));
     let i = &s.interp;
-    i.eval_global("adapter driver sim; script target/infineon/tc39x.cfg").unwrap();
-    i.eval_global("set tc3xx_mcs_modules {0 9}; set tc3xx_mcs_ramsize 0x1800; set tc3xx_hsm_target 1").unwrap();
-    // The chip is found by the target names.
-    i.eval_global(&format!("script {}", jim::quote(&tcl_path(repo().join("tc3xx_ocds.cfg"))))).unwrap();
+    aurix_core::cfgs::load_device(&s.cx(), "tc39X").unwrap();
+    i.eval_global("set tc3xx_mcs_modules {0 9}; set tc3xx_mcs_ramsize 0x1800; set tc3xx_mcs_halt_cores 1; set tc3xx_hsm_target 1").unwrap();
     assert_eq!(i.eval("set tc3xx_chip").unwrap(), "tc39x");
     assert_eq!(i.eval("set tc3xx_cores").unwrap(), "tc39x.cpu0 tc39x.cpu1 tc39x.cpu2 tc39x.cpu3 tc39x.cpu4 tc39x.cpu5");
     assert_eq!(i.eval("set tc3xx_dbgsr(tc39x.cpu5)").unwrap(), "0xF88DFD00");
+    assert_eq!(i.eval("tc39x.cpu5 cget -dbgbase").unwrap(), "0xf88c0000");
     assert_eq!(i.eval("set tc3xx_coreid(tc39x.cpu5)").unwrap(), "5");
     assert_eq!(i.eval("format 0x%08X [tc3xx_cbs_trc 5]").unwrap(), "0xF0000434");
     assert_eq!(i.eval("tc39x.cpu5 cget -event halted").unwrap(), "", "the generic cfg installs no handlers");
     assert_eq!(i.eval("ocds sync").unwrap(), "tl1");
+    i.eval("init_targets").unwrap();
     assert_eq!(i.eval("tc39x.hsm cget -type").unwrap(), "cortex_m");
     assert_eq!(i.eval("tc39x.mcs9.ch7 cget -ramsize").unwrap(), "0x1800");
+    assert_eq!(i.eval("tc39x.mcs9.ch7 cget -event halted").unwrap(), "tc3xx_mcs_halt_all tc39x.mcs9.ch7");
     assert_eq!(i.eval("target current").unwrap(), "tc39x.cpu0");
     assert!(i.eval("catch {target create x gtm_mcs -module 10}").unwrap() == "1");
-    // Set up once; no DFLASH0 size known for the TC39x here: dfls1 only.
-    assert_eq!(i.eval("tc3xx_setup tc27x; set tc3xx_chip").unwrap(), "tc39x");
-    assert!(i.eval("flash banks").unwrap().contains("dfls1") && !i.eval("flash banks").unwrap().contains("dfls0"));
 }
 
-/// The TC38x target cfg expects the TC38x's JTAG ID. Upstream has the one of the TC39x B-step, the
-/// build of `openocd-tcl` corrects it.
+/// Every device the launch configuration offers: it connects to the chip with its JTAG ID and to no
+/// other one, the flash driver knows every bank, and data in DFLASH0 is programmed without any setting.
 #[test]
-fn tc38x_cfg_expects_the_tc38x_id() {
-    if openocd_tcl::COMMIT.is_empty() {
-        return; // OPENOCD_TCL_DIR: scripts used as they are, without the correction.
-    }
-    let init = |device_id: u32| {
+fn every_device_connects_and_takes_dflash_data() {
+    use aurix_core::image::{Image, Section};
+    // Device, JTAG IDs, SCU_CHIPID.CHID, cores, PFLASH banks in MB, DFLASH0 in KB (TC3xx UM V2.0.0
+    // part 1, tables 9, 12 and 13).
+    type Row = (&'static str, &'static [u32], u32, usize, &'static [u32], u32);
+    let devices: &[Row] = &[
+        ("TC33x", &[0x1020_B083], 0x3, 1, &[2], 128),
+        ("TC33xEXT", &[0x1020_C083], 0x3, 2, &[2], 128),
+        ("TC35x", &[0x1020_A083], 0x5, 3, &[2, 2], 128),
+        ("TC36x", &[0x1020_9083], 0x6, 2, &[2, 2], 128),
+        ("TC37x", &[0x1020_7083], 0x7, 3, &[3, 3], 256),
+        ("TC37xEXT", &[0x1020_8083], 0x7, 3, &[3, 3], 256),
+        ("TC38x", &[0x1020_6083], 0x8, 4, &[3, 3, 3, 1], 512),
+        ("TC39x", &[0x1020_5083, 0x2020_5083], 0x9, 6, &[3, 3, 3, 3, 3, 1], 1024),
+    ];
+    assert_eq!(aurix_core::cfgs::device_names(), devices.iter().map(|d| d.0).collect::<Vec<_>>());
+    aurix_core::log::set_debug_level(1);
+    let connect = |name: &str, jtag: u32, chid: u32| {
         let s = Server::new();
-        s.cx().with(|c| c.search_dirs.push(PathBuf::from(openocd_tcl::TCL_DIR)));
-        s.interp.eval_global("adapter driver sim; script target/infineon/tc38x.cfg").unwrap();
-        with_sim(&s, |sim| sim.device_id = device_id);
-        ops::init(&s.cx()).map_err(|e| e.to_string())
+        s.cx().with(|c| c.adapter_override = Some("sim".into()));
+        aurix_core::cfgs::load_device(&s.cx(), name).unwrap();
+        with_sim(&s, |sim| {
+            sim.device_id = jtag;
+            sim.dmu.chip_id = 0x1000_0083 | chid << 12;
+        });
+        s.interp.eval_global("hsm ready_ms 0").unwrap();
+        let r = ops::init(&s.cx()).map_err(|e| e.to_string());
+        (s, r)
     };
-    init(0x1020_6083).unwrap();
-    let e = init(0x2020_5083).unwrap_err();
-    assert!(e.contains("device reports ID 0x20205083, expected 0x10206083 -"), "{e}");
+    for &(name, ids, chid, cores, pflash, dflash0_kb) in devices {
+        for &id in ids {
+            let (s, r) = connect(name, id, chid);
+            r.unwrap_or_else(|e| panic!("{name} 0x{id:08x}: {e}"));
+            let i = &s.interp;
+            let chip = name.to_lowercase();
+            let want: Vec<String> = (0..cores).map(|n| format!("{chip}.cpu{n}")).collect();
+            assert_eq!(i.eval("target names").unwrap(), want.join(" "));
+            let banks = i.eval("flash banks").unwrap();
+            assert_eq!(banks.lines().count(), pflash.len() + 2, "{name}: {banks}");
+            for (n, mb) in pflash.iter().enumerate() {
+                let info = i.eval(&format!("flash info pfls{n}")).unwrap();
+                assert!(info.contains(&format!("at 0x{:08x}, size 0x{:08x}: PFLASH", 0x8000_0000u32 + n as u32 * 0x30_0000, mb << 20)), "{name}: {info}");
+            }
+            let info = i.eval("flash info dfls0").unwrap();
+            assert!(info.contains(&format!("at 0xaf000000, size 0x{:08x}: DFLASH", dflash0_kb << 10)), "{name}: {info}");
+            assert!(i.eval("flash info dfls1").unwrap().contains("at 0xafc00000, size 0x00020000: DFLASH"));
+            // The last bytes of both DFLASH banks, next to PFLASH data.
+            let img = Image::from_sections(vec![
+                Section { addr: 0x8000_4000, data: pattern(8, 1) },
+                Section { addr: 0xAF00_0000 + (dflash0_kb << 10) - 8, data: pattern(2, 2) },
+                Section { addr: 0xAFC1_FFF8, data: pattern(2, 3) },
+            ]);
+            i.eval("halt").unwrap();
+            let out = i.eval(&format!("flash write_images erase verify {}", hex_file(&format!("device-{chip}"), &img))).unwrap();
+            assert!(out.contains("verified 48 bytes") && !out.contains("skipped"), "{name}: {out}");
+        }
+        let (_s, r) = connect(name, 0x1234_5083, chid);
+        let e = r.unwrap_err();
+        assert!(e.contains("device reports ID 0x12345083, expected 0x") && e.contains("wrong target configuration"), "{e}");
+    }
+}
+
+/// The DFLASH settings work wherever they are set before init, and a bank defined again replaces the
+/// first one instead of programming the flash twice.
+#[test]
+fn dflash_settings_and_repeated_banks() {
+    let s = server();
+    let i = &s.interp;
+    let dfls = |i: &jim::Interp| i.eval("flash banks").unwrap().lines().filter(|l| l.contains("dfls")).map(str::to_string).collect::<Vec<_>>();
+    i.eval_global("flash bank dfls0 tc3x_eflash 0xAF000000 0x20000 0 0 tc37x.cpu0").unwrap();
+    i.eval("init").unwrap();
+    let b = dfls(i);
+    assert!(b.len() == 2 && b[0].contains("dfls0") && b[0].contains("size 0x00020000"), "the board cfg's bank is kept: {b:?}");
+    i.eval("flash bank dfls1 tc3x_eflash 0xAFC00000 0x10000 0 0 tc37x.cpu0").unwrap();
+    let b = dfls(i);
+    assert!(b.len() == 2 && b[1].contains("size 0x00010000"), "{b:?}");
+
+    let s = server();
+    s.interp.eval_global("set tc3xx_dflash 0").unwrap();
+    s.interp.eval("init").unwrap();
+    assert!(dfls(&s.interp).is_empty());
+}
+
+/// A board cfg that still loads its copy of tc3xx_ocds.cfg, or OpenOCD's scripts, is told what to do:
+/// the old copy would replace the loaded procs, and the FS26 policy would silently not run.
+#[test]
+fn old_cfg_lines_are_refused() {
+    let s = server();
+    let err = |cmd: &str| s.interp.eval_global(cmd).unwrap_err();
+    let copy = std::env::temp_dir().join(format!("aurix-old-{}", std::process::id()));
+    std::fs::create_dir_all(&copy).unwrap();
+    std::fs::write(copy.join("tc3xx_ocds.cfg"), "error loaded").unwrap();
+    s.cx().with(|c| c.search_dirs.push(copy.clone()));
+    for cmd in ["script tc3xx_ocds.cfg".to_string(), format!("script {}", jim::quote(&tcl_path(copy.join("tc3xx_ocds.cfg")))), "source [find tc3xx_ocds.cfg]".into()] {
+        let e = err(&cmd);
+        assert!(e.contains("already loaded for the device: remove this line"), "{cmd}: {e}");
+    }
+    for cmd in ["script board/infineon/kit_a2g_tc375_lite.cfg", "source [find target/infineon/tc38x.cfg]"] {
+        let e = err(cmd);
+        assert!(e.contains("Can't find") && e.contains("\"device\": \"TC38x\""), "{cmd}: {e}");
+    }
+    assert!(!err("script my_board.cfg").contains("device"));
+    std::fs::remove_dir_all(&copy).unwrap();
+    let e = aurix_core::cfgs::load_device(&s.cx(), "TC27x").unwrap_err();
+    assert!(e.contains("unknown device 'TC27x'") && e.contains("TC33x, TC33xEXT"), "{e}");
+}
+
+/// Probe driver and DAP clock have defaults a cfg can change.
+#[test]
+fn adapter_defaults() {
+    let s = Server::new();
+    aurix_core::cfgs::load_device(&s.cx(), "TC37x").unwrap();
+    assert_eq!(s.interp.eval("adapter name").unwrap(), "tas_client");
+    assert_eq!(s.interp.eval("adapter speed").unwrap(), "adapter speed: 5000 kHz");
+    s.interp.eval_global("adapter driver sim; adapter speed 30000").unwrap();
+    assert_eq!(s.interp.eval("adapter name").unwrap(), "sim");
+    assert_eq!(s.interp.eval("adapter speed").unwrap(), "adapter speed: 30000 kHz");
+}
+
+/// A safety-SBC policy of one's own is found in the search directories and set up at init.
+#[test]
+fn own_sbc_policy() {
+    let dir = std::env::temp_dir().join(format!("aurix-sbc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("my_sbc.cfg"), "set my_loaded 1\nproc my_setup {} { set ::my_ready [tc3xx_cpu0] }\n").unwrap();
+    let s = Server::new();
+    s.cx().with(|c| {
+        c.adapter_override = Some("sim".into());
+        c.search_dirs.push(dir.clone());
+    });
+    aurix_core::cfgs::load_device(&s.cx(), "TC37x").unwrap();
+    s.interp.eval_global("set tc3xx_sbc my; hsm ready_ms 0").unwrap();
+    s.interp.eval("init").unwrap();
+    assert_eq!(s.interp.eval("list $::my_loaded $::my_ready").unwrap(), "1 tc37x.cpu0");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The cfg drives OCDS itself on the TAS and simulator backends, and steps
@@ -1476,13 +1596,14 @@ mod backend_guard {
         let s = Server::new();
         s.cx().with(|c| {
             c.adapter_override = Some(driver.into());
-            c.search_dirs.push(PathBuf::from(openocd_tcl::TCL_DIR));
         });
-        s.interp.eval_global("script board/infineon/kit_a2g_tc375_lite.cfg").unwrap();
+        aurix_core::cfgs::load_device(&s.cx(), "TC37x").unwrap();
         s.interp.eval_global(aurix_core::sim::SIM_BOARD_SETTINGS).unwrap();
         s.interp
             .eval_global(&format!("script {}", jim::quote(&tcl_path(repo().join("tc37x_fs26_example.cfg")))))
             .unwrap();
+        // What init does first, without a probe.
+        s.interp.eval("init_targets").unwrap();
         s
     }
 
@@ -1500,8 +1621,6 @@ mod backend_guard {
         // The procs a user calls are documented for `help`.
         let help = i.eval("help").unwrap();
         assert!(help.contains("tc3xx_status") && help.contains("sbc_status"), "{help}");
-        assert_eq!(i.eval("usage tc3xx_mcs_halt_all").unwrap(), "tc3xx_mcs_halt_all <mcs target>");
-        assert!(i.eval("help tc3xx_mcs_halt_all").unwrap().contains("configure -event halted \"tc3xx_mcs_halt_all $t\""));
     }
 
     /// The winIDEA backend skips the OCDS handlers and leaves the HSM to
@@ -1552,10 +1671,9 @@ fn scr_server() -> Server {
     let s = Server::new();
     s.cx().with(|c| {
         c.adapter_override = Some("sim".into());
-        c.search_dirs.push(PathBuf::from(openocd_tcl::TCL_DIR));
     });
     s.interp.eval_global("set tc3xx_scr_target 1").unwrap();
-    s.interp.eval_global("script board/infineon/kit_a2g_tc375_lite.cfg").unwrap();
+    aurix_core::cfgs::load_device(&s.cx(), "TC37x").unwrap();
     s.interp.eval_global(aurix_core::sim::SIM_BOARD_SETTINGS).unwrap();
     s.interp
         .eval_global(&format!("script {}", jim::quote(&tcl_path(repo().join("tc37x_fs26_example.cfg")))))
@@ -1576,9 +1694,9 @@ fn scr_target_waits_for_the_application() {
 
     let s = scr_server();
     let i = &s.interp;
+    i.eval("init").unwrap();
     assert_eq!(i.eval("tc37x.scr cget -type").unwrap(), "xc800");
     assert_eq!(i.eval("tc37x.scr cget -coreid").unwrap(), "7");
-    i.eval("init").unwrap();
     // The application has not started the SCR in its OCDS boot mode: not examined, the rest works.
     assert_eq!(i.eval("tc37x.scr was_examined").unwrap(), "0");
     assert_eq!(i.eval("tc37x.cpu0 was_examined").unwrap(), "1");
@@ -1697,10 +1815,9 @@ fn hsm_target_set_after_the_cfg_files() {
     let s = Server::new();
     s.cx().with(|c| {
         c.adapter_override = Some("sim".into());
-        c.search_dirs.push(PathBuf::from(openocd_tcl::TCL_DIR));
     });
     let i = &s.interp;
-    i.eval_global("script board/infineon/kit_a2g_tc375_lite.cfg").unwrap();
+    aurix_core::cfgs::load_device(&s.cx(), "TC37x").unwrap();
     i.eval_global(&format!("script {}", jim::quote(&tcl_path(repo().join("tc375_lite_example.cfg"))))).unwrap();
     assert!(!i.eval("target names").unwrap().contains("hsm"));
     i.eval_global("set tc3xx_hsm_target 1").unwrap();
@@ -2024,10 +2141,9 @@ fn board_without_an_sbc_loads_no_sbc_policy() {
     let s = Server::new();
     s.cx().with(|c| {
         c.adapter_override = Some("sim".into());
-        c.search_dirs.push(PathBuf::from(openocd_tcl::TCL_DIR));
     });
     let i = &s.interp;
-    i.eval_global("script board/infineon/kit_a2g_tc375_lite.cfg").unwrap();
+    aurix_core::cfgs::load_device(&s.cx(), "TC37x").unwrap();
     i.eval_global(&format!("script {}", jim::quote(&tcl_path(repo().join("tc375_lite_example.cfg"))))).unwrap();
     assert_eq!(i.eval("info procs sbc_*").unwrap(), "", "an SBC file was loaded");
     assert_eq!(i.eval("reset_hook").unwrap(), "");

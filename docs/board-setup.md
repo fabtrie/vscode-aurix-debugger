@@ -1,34 +1,43 @@
 # Board setup
 
-The debugger is configured with OpenOCD-style Tcl scripts, listed in order in `configFiles`:
+`device` in the launch configuration sets the chip up: its cores, program flash and data flash, with all cores halting, resuming and stepping together.
 
 ```json
-"searchDirs": ["${workspaceFolder}/debug"],
-"configFiles": ["board/infineon/kit_a2g_tc375_lite.cfg", "my_board.cfg"]
+"device": "TC38x"
 ```
 
-1. **OpenOCD board script** for the chip, e.g. `board/infineon/kit_a2g_tc375_lite.cfg`. OpenOCD's scripts are bundled and always searched. The TC375 Lite script also fits other TC37x boards.
-2. **Your board script:** what is special about your board; loads `tc3xx_ocds.cfg` (shared by every TC3xx board, don't change it).
+Supported: TC33x, TC33xEXT, TC35x, TC36x, TC37x, TC37xEXT, TC38x, TC39x. The debugger refuses a chip whose JTAG ID does not match.
+
+A board without special settings needs nothing else. The probe is a miniWiggler (or the one on the kit) at 5 MHz unless you choose another.
 
 ## Your board script
 
-Start from an example next to `tc3xx_ocds.cfg`:
+What is special about your board goes into a Tcl script of your own, named in `configFiles`:
+
+```json
+"device": "TC38x",
+"configFiles": ["debug/my_board.cfg"]
+```
+
+Start from an example:
 
 - [`tc375_lite_example.cfg`](../aurix-debugger/tc375_lite_example.cfg): board without a safety SBC (TC375 Lite Kit)
 - [`tc37x_fs26_example.cfg`](../aurix-debugger/tc37x_fs26_example.cfg): TC37x board with an NXP FS26 safety SBC
 
-Settings (before `tc3xx_ocds.cfg` unless noted):
+Settings, in any order, also in `configCommands`:
 
 | Setting | Command | Notes |
 |---|---|---|
-| DAP clock | `adapter speed 30000` (kHz) | Lower it if the connection is unreliable, e.g. with a long cable |
-| Safety SBC | `set tc3xx_sbc fs26` | Loads `fs26_sbc.cfg`: handles the FS26 watchdog and reset line on every reset and halt. Default: no SBC file. |
-| HSM as a debug core | `set tc3xx_hsm_target 1` | Halted and resumed with the TriCore cores. Also in `configCommands`. |
-| Peripheral suspend (after `tc3xx_ocds.cfg`) | `suspend add cores`, `suspend add EVADC`, `suspend add GPT120 hard`, `suspend add GTM off` | SVD names. For peripherals whose timeouts or safety checks reset the board after a halt. None unless listed. |
-| Multi-core (after `tc3xx_ocds.cfg`) | `ocds sync none`, `ocds step single` | Default: all cores halt, resume and step together. `ocds sync none`: each core runs alone. `ocds step single`: only the stepping core steps. |
-| Data flash banks | `set tc3xx_dflash0_size <bytes>` | `dfls0` and `dfls1` are defined for programming DFLASH data in `flashFiles` and for erasing (`flash erase_sector dfls0 0 last`). The DFLASH0 size is known for TC37x; set it for other chips. `set tc3xx_dflash 0` defines neither bank: DFLASH data in an image is then skipped. |
+| DAP clock | `adapter speed 30000` (kHz) | Default 5000. Lower it if the connection is unreliable, e.g. with a long cable |
+| Safety SBC | `set tc3xx_sbc fs26` | Handles the FS26 watchdog and reset line on every reset and halt. Default: none. |
+| HSM as a debug core | `set tc3xx_hsm_target 1` | Halted and resumed with the TriCore cores. |
+| Peripheral suspend | `suspend add cores`, `suspend add EVADC`, `suspend add GPT120 hard`, `suspend add GTM off` | SVD names. For peripherals whose timeouts or safety checks reset the board after a halt. None unless listed. |
+| Multi-core | `ocds sync none`, `ocds step single` | Default: all cores halt, resume and step together. `ocds sync none`: each core runs alone. `ocds step single`: only the stepping core steps. |
+| Data flash | `set tc3xx_dflash 0` | DFLASH data in `flashFiles` is programmed by default, and `dfls0` and `dfls1` can be erased (`flash erase_sector dfls0 0 last`). 0: the data flash is left alone and its data in an image is skipped. |
+| MCS breakpoints | `set tc3xx_mcs_halt_cores 1` | A breakpoint in a GTM MCS channel halts all cores. Default: only the channel. |
 
-- **Other SBC or external watchdog:** write a policy file `<name>_sbc.cfg` with a `<name>_setup` proc, plugged in through `reset_hook`, `halt_check_hook` and target events. Use `fs26_sbc.cfg` as the template.
+- **Other SBC or external watchdog:** write a policy file `<name>_sbc.cfg` with a `<name>_setup` proc next to your board script and select it with `set tc3xx_sbc <name>`. It plugs in through `reset_hook`, `halt_check_hook` and target events. Use [`fs26_sbc.cfg`](../aurix-debugger/cfg/fs26_sbc.cfg) as the template.
+- **The HSM, MCS and SCR cores** exist from `init` on: a board script can't refer to them yet.
 - **HSM:** nothing to set for an application whose startup waits for the HSM. After a halting reset the debugger releases the HSM if it boots. If the HSM firmware has closed its debug access, it cannot be released and the debugger says so: use a running reset.
 - **Suspended peripherals** are written after every reset, as soon as the module allows it (some only once the application has enabled them).
 

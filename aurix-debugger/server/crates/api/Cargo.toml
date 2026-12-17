@@ -23,4 +23,3 @@ futures-util = { version = "0.3", default-features = false }
 api-spec.workspace = true
 
 [dev-dependencies]
-openocd-tcl.workspace = true

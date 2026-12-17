@@ -935,8 +935,6 @@ export class AurixTCFConfigurationProvider implements vscode.DebugConfigurationP
 				request: 'launch',
 				name: 'Debug Aurix Program',
 				workspace: '${workspaceFolder}',
-				searchDirs: ['${workspaceFolder}/tcl'],
-				configFiles: ['board/infineon/kit_a2g_tc377tx_3v3_trb.cfg'],
 				device: 'TC37x',
 				symbolFiles: ['${workspaceFolder}/build/program.elf'],
 				flashFiles: ['${workspaceFolder}/build/program.elf'],
@@ -1138,8 +1136,8 @@ async function prepareHubSession(session: vscode.DebugSession, config: vscode.De
 	} else {
 		const configFiles: string[] = [];
 		for (const f of asStringList(config.configFiles)) {
-			// Names like "board/infineon/x.cfg" are looked up in the search directories; only a
-			// file that exists relative to the workspace is passed as a path.
+			// Only a file that exists relative to the workspace is passed as a path; the worker looks
+			// other names up in the search directories.
 			const resolved = resolveConfigPath(session, f);
 			configFiles.push(resolved && fs.existsSync(resolved) ? await hubPath(client, resolved) : f);
 		}
@@ -1170,8 +1168,10 @@ async function prepareHubSession(session: vscode.DebugSession, config: vscode.De
 		if (typeof config.profile === 'string' && config.profile.trim() !== '') {
 			req.profile = config.profile.trim();
 		}
-		if (configFiles.length || asStringList(config.configCommands).length || searchDirs.length || config.adapter || config.probe || config.ucbWrite === true) {
+		const device = typeof config.device === 'string' && config.device.trim() !== '' ? config.device.trim() : undefined;
+		if (device || configFiles.length || asStringList(config.configCommands).length || searchDirs.length || config.adapter || config.probe || config.ucbWrite === true) {
 			req.connect = {
+				device,
 				config_files: configFiles,
 				commands: asStringList(config.configCommands),
 				search_dirs: searchDirs,
@@ -1181,8 +1181,8 @@ async function prepareHubSession(session: vscode.DebugSession, config: vscode.De
 				ucb_write: config.ucbWrite === true ? true : undefined,
 			};
 		}
-		if (!req.profile && !req.connect) {
-			throw new Error('The launch configuration names no board: set "profile" (a hub profile), "configFiles", or "session" to attach to an open session');
+		if (!req.profile && !device) {
+			throw new Error('The launch configuration names no device: set "device" (e.g. "TC38x"), "profile" (a hub profile), or "session" to attach to an open session');
 		}
 		if (Object.keys(launch).length) {
 			req.launch = launch;

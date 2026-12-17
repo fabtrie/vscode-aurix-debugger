@@ -16,18 +16,6 @@ owned by Infineon Technologies AG and redistributed under their own license.
 The register and bit field names and descriptions in `SCR_TC3xx.svd.gz` are taken
 from Infineon's AURIX TC3xx user manual.
 
-### OpenOCD Tcl scripts
-
-`bin/openocd/tcl/` contains the configuration scripts (board, target, interface
-and helper files) of OpenOCD, taken from the TriCore fork at
-https://github.com/tricore-oss/openocd. One file is modified:
-`target/infineon/tc38x.cfg` has the JTAG ID of the TC38x instead of the TC39x
-(changed 2026-12-17, marked in the file). They are licensed under the GNU General
-Public License, version 2 or later, unless a file states otherwise in its SPDX
-header. The license texts are included in `bin/openocd/COPYING` and
-`bin/openocd/LICENSES/`; the exact source commit and the
-modification are in `aurix-debugger/server/crates/openocd-tcl/build.rs`.
-
 ## Third-party code in `aurix-dbg.exe`
 
 `aurix-dbg.exe` is linked statically and contains the following third-party
@@ -35,7 +23,7 @@ code, each under its own license:
 
 | Component | Used for | License |
 |---|---|---|
-| [Jim Tcl](https://github.com/msteveb/jimtcl) 0.83 | Tcl interpreter for the OpenOCD scripts (`crates/jimtcl`) | BSD-2-Clause |
+| [Jim Tcl](https://github.com/msteveb/jimtcl) 0.83 | Tcl interpreter for the configuration scripts (`crates/jimtcl`) | BSD-2-Clause |
 | [Capstone](https://github.com/capstone-engine/capstone) 5, via the `capstone-sys` crate | Disassembly | BSD-3-Clause; the parts derived from LLVM under the University of Illinois/NCSA license |
 | [Swagger UI](https://github.com/swagger-api/swagger-ui), via the `swagger-ui-dist` crate | API documentation page of the REST API | Apache-2.0 |
 | [TAS Client API](https://github.com/Infineon/tas_client_api) | `crates/tas` is a Rust port of its read/write client | Apache-2.0 |

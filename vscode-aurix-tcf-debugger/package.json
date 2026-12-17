@@ -1118,14 +1118,9 @@
 								}
 							},
 							"device": {
-								"description": "AURIX™ device; selects the bundled SVD file for the XPeripherals view.",
+								"description": "AURIX™ device on the board. Sets up its cores and flash banks and selects the bundled SVD file for the XPeripherals view. Required unless \"profile\" or \"session\" names the board.",
 								"type": "string",
 								"enum": [
-									"TC22x",
-									"TC23x",
-									"TC26x",
-									"TC27x",
-									"TC29x",
 									"TC33x",
 									"TC33xEXT",
 									"TC35x",
@@ -1133,15 +1128,9 @@
 									"TC37x",
 									"TC37xEXT",
 									"TC38x",
-									"TC39x",
-									"TC4Dx"
+									"TC39x"
 								],
 								"enumDescriptions": [
-									"AURIX™ TC22x",
-									"AURIX™ TC23x",
-									"AURIX™ TC26x",
-									"AURIX™ TC27x",
-									"AURIX™ TC29x",
 									"AURIX™ TC33x",
 									"AURIX™ TC33x emulation device (EXT)",
 									"AURIX™ TC35x",
@@ -1149,8 +1138,7 @@
 									"AURIX™ TC37x",
 									"AURIX™ TC37x emulation device (EXT)",
 									"AURIX™ TC38x",
-									"AURIX™ TC39x",
-									"AURIX™ TC4Dx"
+									"AURIX™ TC39x"
 								]
 							},
 							"ppuElfPath": {
@@ -1180,21 +1168,21 @@
 								"default": false
 							},
 							"searchDirs": {
-								"description": "Script search directories (OpenOCD -s), e.g. the OpenOCD tcl directory",
+								"description": "Folders to search for scripts named in configFiles or loaded by them",
 								"type": "array",
 								"items": {
 									"type": "string"
 								}
 							},
 							"configFiles": {
-								"description": "OpenOCD configuration scripts (OpenOCD -f), in order. The hub starts a worker (aurix-dbg) with them; a file that exists relative to the workspace is passed by path (and uploaded to a hub on another machine), other names are searched in searchDirs and the bundled OpenOCD scripts.",
+								"description": "Tcl scripts with the settings of your board, in order, e.g. the DAP clock, a safety SBC or the peripherals to suspend. Not needed for a board without special settings: \"device\" sets the chip up. A file that exists relative to the workspace is passed by path (and uploaded to a hub on another machine), other names are searched in searchDirs.",
 								"type": "array",
 								"items": {
 									"type": "string"
 								}
 							},
 							"configCommands": {
-								"description": "Additional Tcl commands (OpenOCD -c), run after the configuration files",
+								"description": "Tcl commands run after the configuration files, before the connection",
 								"type": "array",
 								"items": {
 									"type": "string"
@@ -1451,18 +1439,12 @@
 				"configurationSnippets": [
 					{
 						"label": "AURIX™ Debugger: Launch",
-						"description": "Debug an AURIX™ program with aurix-dbg over Infineon TAS using OpenOCD configuration scripts",
+						"description": "Debug an AURIX™ program with aurix-dbg over Infineon TAS",
 						"body": {
 							"type": "aurixdbg",
 							"request": "launch",
 							"name": "Debug AURIX™ Program",
-							"searchDirs": [
-								"^\"\\${workspaceFolder}/tcl\""
-							],
-							"configFiles": [
-								"board/infineon/kit_a2g_tc377tx_3v3_trb.cfg"
-							],
-							"device": "TC37x",
+							"device": "${1|TC33x,TC33xEXT,TC35x,TC36x,TC37x,TC37xEXT,TC38x,TC39x|}",
 							"symbolFiles": [
 								"^\"\\${workspaceFolder}/build/program.elf\""
 							],

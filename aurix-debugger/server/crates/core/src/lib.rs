@@ -2,7 +2,7 @@
 //!
 //! Layering follows OpenOCD: an [`adapter::Adapter`] provides memory access
 //! (TAS), [`tricore::Tricore`] implements the target, and the Jim Tcl
-//! interpreter runs the unchanged OpenOCD cfg scripts through the commands in
+//! interpreter runs OpenOCD-style cfg scripts through the commands in
 //! [`commands`]. All target access and Tcl evaluation happen on one thread
 //! ([`server::Server`]); frontends talk to it through [`server::ServerHandle`].
 
@@ -11,6 +11,7 @@ pub mod log;
 pub mod adapter;
 pub mod arch;
 pub mod attach;
+pub mod cfgs;
 pub mod commands;
 pub mod cortex_m;
 pub mod crash;

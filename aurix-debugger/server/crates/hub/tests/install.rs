@@ -11,12 +11,12 @@ fn run(exe: &Path, home: &Path, args: &[&str]) -> (i32, String) {
     (out.status.code().unwrap_or(-1), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
 }
 
-/// A directory laid out like the extension's `bin`: the hub, a worker, the OpenOCD scripts.
+/// A directory laid out like the extension's `bin`: the hub, a worker, the SVD files.
 fn extension(dir: &Path, worker: &[u8]) -> PathBuf {
-    std::fs::create_dir_all(dir.join("openocd").join("tcl").join("board")).unwrap();
+    std::fs::create_dir_all(dir.join("svd")).unwrap();
     std::fs::copy(env!("CARGO_BIN_EXE_aurix-hub"), dir.join("aurix-hub.exe")).unwrap();
     std::fs::write(dir.join("aurix-dbg.exe"), worker).unwrap();
-    std::fs::write(dir.join("openocd").join("tcl").join("board").join("x.cfg"), "# test\n").unwrap();
+    std::fs::write(dir.join("svd").join("index.json"), "[]\n").unwrap();
     dir.join("aurix-hub.exe")
 }
 
@@ -33,7 +33,7 @@ fn install_and_uninstall() {
     assert!(out.contains("copied") && out.contains("current ->"), "{out}");
     let current = home.join("local").join("current");
     assert!(current.join("aurix-hub.exe").is_file() && current.join("aurix-dbg.exe").is_file());
-    assert!(current.join("openocd").join("tcl").join("board").join("x.cfg").is_file());
+    assert!(current.join("svd").join("index.json").is_file());
     let build = std::fs::read_to_string(current.join("build.txt")).unwrap().trim().to_string();
     assert!(build.starts_with(env!("CARGO_PKG_VERSION")), "{build}");
 

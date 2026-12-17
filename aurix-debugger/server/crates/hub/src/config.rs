@@ -8,7 +8,6 @@
 //! idle_exit_min = 0    # exit after this many minutes without sessions and MCP clients (0: never)
 //! mcp_idle_min = 30    # end an MCP session after this many minutes without a request
 //! worker = "..."       # aurix-dbg executable; default: the one next to aurix-hub
-//! tcl_dir = "..."      # OpenOCD scripts; default: openocd\tcl next to aurix-hub
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -27,7 +26,6 @@ pub struct HubConfig {
     pub idle_exit_min: u64,
     pub mcp_idle_min: u64,
     pub worker: Option<PathBuf>,
-    pub tcl_dir: Option<PathBuf>,
 }
 
 impl Default for HubConfig {
@@ -40,7 +38,6 @@ impl Default for HubConfig {
             idle_exit_min: 0,
             mcp_idle_min: 30,
             worker: None,
-            tcl_dir: None,
         }
     }
 }
@@ -74,12 +71,6 @@ impl HubConfig {
     /// The aurix-dbg executable the workers run.
     pub fn worker_exe(&self) -> PathBuf {
         self.worker.clone().unwrap_or_else(|| paths::exe_dir().join(paths::exe_name("aurix-dbg")))
-    }
-
-    /// OpenOCD's scripts, passed to every worker as the first search directory.
-    pub fn tcl_dir(&self) -> Option<PathBuf> {
-        let d = self.tcl_dir.clone().unwrap_or_else(|| self.worker_exe().parent().map(|p| p.join("openocd").join("tcl")).unwrap_or_default());
-        d.is_dir().then_some(d)
     }
 
     /// Whether the hub listens only on this machine.

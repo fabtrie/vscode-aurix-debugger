@@ -28,6 +28,18 @@ int rj_eval_file(Jim_Interp *interp, const char *path)
     return Jim_EvalFileGlobal(interp, path);
 }
 
+/* A script that is not in a file, at global level; errors name it. */
+int rj_eval_source(Jim_Interp *interp, const char *name, const char *script)
+{
+    int rc;
+    Jim_CallFrame *saved = interp->framePtr;
+
+    interp->framePtr = interp->topFramePtr;
+    rc = Jim_EvalSource(interp, name, 1, script);
+    interp->framePtr = saved;
+    return rc;
+}
+
 const char *rj_result(Jim_Interp *interp, int *len)
 {
     return Jim_GetString(Jim_GetResult(interp), len);

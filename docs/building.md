@@ -12,13 +12,12 @@ npm run package
 - Builds the debug server and packages the extension into `vscode-aurix-tcf-debugger/aurix-debugger.vsix`.
 - The server build needs Rust and MinGW: see the [server README](../aurix-debugger/server/README.md#build).
 
-`npm run package` in `vscode-aurix-tcf-debugger` skips the server build: it compiles the TypeScript sources, copies the server and the OpenOCD scripts into `bin/` and packages the VSIX. Sources:
+`npm run package` in `vscode-aurix-tcf-debugger` skips the server build: it compiles the TypeScript sources, copies the server into `bin/` and packages the VSIX. Sources:
 
 | File | Environment variable | Default |
 |---|---|---|
 | `aurix-dbg.exe` | `AURIX_DBG_EXE` | `aurix-debugger/server/target/release/`, else `.../debug/` |
 | `aurix-hub.exe` | `AURIX_HUB_EXE` | next to `aurix-dbg.exe` |
-| OpenOCD scripts | `AURIX_OPENOCD_DIR` | `aurix-debugger/server/target/openocd-tcl` (fetched by the server build) |
 
 `npm run compile` type-checks with `tsc` into `out/` (used by the tests) and bundles the extension with esbuild into `dist/extension.js`, the file VS Code loads, so starting VS Code reads one file instead of about 85. Only `dist/` goes into the VSIX. While working on the extension, `npm run watch:bundle` rebuilds `dist/` on every change.
 
@@ -27,9 +26,8 @@ npm run package
 | File | Content |
 |---|---|
 | `aurix-hub.exe` | Debugger hub (MCP, REST, sessions) |
-| `aurix-dbg.exe` | Debug server of one board, started by the hub |
+| `aurix-dbg.exe` | Debug server of one board, started by the hub. The device and SBC scripts of [`aurix-debugger/cfg/`](../aurix-debugger/cfg) are compiled in. |
 | `THIRD_PARTY_LICENSES.txt` | License texts of the third-party code in `aurix-dbg.exe` |
-| `openocd/` | OpenOCD's Tcl scripts, passed to the server as a search directory |
 | `svd/` | SVD files for the Peripheral view |
 
 Only `svd/` is in the repository. `npm run copy-agent` (also run when packaging) copies the rest from the server build and generates the license file.

@@ -114,7 +114,7 @@ impl Catalog {
     }
 
     /// The entry of a device name (`TC37x`, case-insensitive), else of an SVD id (`TC37XPD`) or
-    /// another name it lists. Underscores do not count, so an OpenOCD chip name (`tc37x_ext`)
+    /// another name it lists. Underscores do not count, so a chip name of OpenOCD (`tc37x_ext`)
     /// finds its device (`TC37xEXT`).
     pub fn find(&self, device: &str) -> Option<&Entry> {
         let d = device.trim();

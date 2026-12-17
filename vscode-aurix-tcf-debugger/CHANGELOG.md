@@ -2,6 +2,29 @@
 
 All notable changes to the "AURIX™ Debugger" extension will be documented in this file.
 
+## Unreleased
+
+### Changed
+
+- **Breaking:** `"device"` sets the chip up: cores, program flash, data flash and TL1 sync. It is required unless `profile` or `session` names the board, and takes the TC3xx devices the debugger supports (TC33x, TC33xEXT, TC35x, TC36x, TC37x, TC37xEXT, TC38x, TC39x)
+- **Breaking:** OpenOCD's scripts are no longer bundled. Remove `board/infineon/...` from `configFiles`
+- **Breaking:** `tc3xx_ocds.cfg` and `fs26_sbc.cfg` are part of the debug server. Delete your copies and remove the line that loads `tc3xx_ocds.cfg` from your board script; a line that is left is refused with a message
+- hub profiles, the REST API, MCP and Python take the same `device` in `connect`; `aurix-dbg` has `--device`
+- the settings (`tc3xx_sbc`, `tc3xx_hsm_target`, `tc3xx_dflash`, ...) work in any order, also in `configCommands`: they are applied at `init`. The HSM, MCS and SCR cores exist from then on; `set tc3xx_mcs_halt_cores 1` replaces the `foreach` line that made MCS breakpoints halt all cores
+- probe driver and DAP clock default to `tas_client` and 5 MHz
+- a flash bank defined again replaces the one of the same name
+
+### Added
+
+- TC33x, TC33xEXT and TC35x (checked in the simulator only)
+- the folder of a script in `configFiles` is searched for the scripts it loads, e.g. a safety-SBC policy of your own
+
+### Fixed
+
+- DFLASH0 data in an image was skipped ("outside the flash banks") on every device but the TC37x
+- the default launch configuration expected a TC37xEXT and was refused by a TC37x
+- TC39x A-step devices were refused
+
 ## 1.1.1
 
 ### Fixed

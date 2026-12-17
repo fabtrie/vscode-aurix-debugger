@@ -1,7 +1,7 @@
 //! The reference the hub serves without a session (`reference`): how to write cfg scripts and
 //! profiles (`docs/cfg-guide.md`), the Tcl command reference (`docs/commands.md`, generated from
-//! the worker's `help` table) and the aurix-dbg cfg scripts a board cfg loads, which are not
-//! installed with the hub.
+//! the worker's `help` table), the cfg scripts that are part of the worker (`aurix-debugger/cfg/`) and
+//! the example board cfgs.
 
 use crate::types::Reference;
 
@@ -10,8 +10,8 @@ const COMMANDS: &str = include_str!("../../../docs/commands.md");
 
 /// The aurix-dbg cfg scripts, by file name.
 const FILES: &[(&str, &str, &str)] = &[
-    ("tc3xx_ocds.cfg", "generic TC3xx part every board cfg loads", include_str!("../../../../tc3xx_ocds.cfg")),
-    ("fs26_sbc.cfg", "NXP FS26 safety-SBC policy (set tc3xx_sbc fs26)", include_str!("../../../../fs26_sbc.cfg")),
+    ("tc3xx_ocds.cfg", "generic TC3xx part, loaded by the server for every device: settings and procs", include_str!("../../../../cfg/tc3xx_ocds.cfg")),
+    ("fs26_sbc.cfg", "NXP FS26 safety-SBC policy (set tc3xx_sbc fs26)", include_str!("../../../../cfg/fs26_sbc.cfg")),
     ("tc375_lite_example.cfg", "example board cfg without a safety SBC", include_str!("../../../../tc375_lite_example.cfg")),
     ("tc37x_fs26_example.cfg", "example board cfg with an FS26", include_str!("../../../../tc37x_fs26_example.cfg")),
 ];
@@ -68,7 +68,7 @@ fn index() -> String {
          - `commands`: every Tcl command with its arguments, by section.\n\
          - a command (`reset_config`, `suspend add`, `attach_mode`): its full description and its subcommands.\n\
          - any other word (`srst`, `watchdog`): the commands whose description mentions it.\n\
-         - a file name: the text of an aurix-dbg cfg script, to save next to the board cfg:\n",
+         - a file name: the text of a cfg script of the server, or of an example to start a board cfg from:\n",
     );
     for (name, what, _) in FILES {
         out.push_str(&format!("  - `{name}`: {what}\n"));

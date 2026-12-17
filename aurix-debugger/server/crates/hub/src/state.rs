@@ -213,6 +213,7 @@ fn merge_launch(base: Option<LaunchRequest>, over: Option<LaunchRequest>) -> Opt
 fn merge_connect(base: ConnectSpec, over: Option<ConnectSpec>) -> ConnectSpec {
     let Some(o) = over else { return base };
     ConnectSpec {
+        device: o.device.or(base.device),
         config_files: if o.config_files.is_empty() { base.config_files } else { o.config_files },
         commands: if o.commands.is_empty() { base.commands } else { o.commands },
         search_dirs: if o.search_dirs.is_empty() { base.search_dirs } else { o.search_dirs },
@@ -930,9 +931,9 @@ impl HubApi for Hub {
         };
         let connect = merge_connect(base_connect, req.connect.clone());
         let launch = merge_launch(base_launch, req.launch.clone());
-        if connect.config_files.is_empty() && connect.commands.is_empty() {
-            return Err(ApiError::bad_request("give a `profile` or `connect` with the board's `config_files` (see `list_profiles`; `reference` with topic `cfg` explains how to write them)"));
-        }
+        let Some(device) = connect.device.clone().filter(|d| !d.trim().is_empty()) else {
+            return Err(ApiError::bad_request("`connect.device` is missing: name the AURIX device, e.g. `TC38x`, here or in the profile's [connect] (see `list_profiles`; `reference` with topic `cfg` explains the setup)"));
+        };
         let exe = self.cfg.worker_exe();
         if !exe.is_file() {
             return Err(ApiError::failed(format!("the worker executable is missing: {}", exe.display())));
@@ -972,9 +973,7 @@ impl HubApi for Hub {
 
         // `-l` first, so that every later error lands in the log.
         let mut args: Vec<String> = vec!["-l".into(), log_file.to_string_lossy().into_owned()];
-        if let Some(t) = self.cfg.tcl_dir() {
-            args.extend(["-s".into(), t.to_string_lossy().into_owned()]);
-        }
+        args.extend(["--device".into(), device]);
         for d in &connect.search_dirs {
             args.extend(["-s".into(), d.clone()]);
         }

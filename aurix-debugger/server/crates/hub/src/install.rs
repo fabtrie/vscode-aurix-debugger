@@ -236,9 +236,6 @@ pub fn install(o: &InstallOptions) -> Result<Vec<String>, String> {
                     let _ = std::fs::copy(src.join(f), tmp.join(f));
                 }
             }
-            if src.join("openocd").is_dir() {
-                copy_dir(&src.join("openocd"), &tmp.join("openocd")).map_err(|e| format!("copying the OpenOCD scripts: {e}"))?;
-            }
             // The SVD descriptions the peripheral operations read, next to the worker.
             if src.join("svd").is_dir() {
                 copy_dir(&src.join("svd"), &tmp.join("svd")).map_err(|e| format!("copying the SVD files: {e}"))?;

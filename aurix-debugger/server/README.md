@@ -1,6 +1,6 @@
 # aurix-dbg
 
-AURIX TC3xx debug server in Rust. It runs the unchanged OpenOCD cfg scripts and talks to the target through:
+AURIX TC3xx debug server in Rust. It sets itself up for a device, runs OpenOCD-style Tcl scripts for the board, and talks to the target through:
 - Infineon's `tas_server` (miniWiggler; no DAS, no OpenOCD process);
 - an iSYSTEM BlueBox, directly over USB or through winIDEA (see [Backends](#backends)).
 
@@ -11,7 +11,7 @@ Frontends: TCF (for the VS Code extension), REST, MCP, a Python client and a tel
 Requirements (Windows):
 - rustup with the `stable-x86_64-pc-windows-gnu` toolchain (pinned in `rust-toolchain.toml`);
 - MSYS2 mingw64 gcc in `C:\msys64\mingw64\bin` (builds Jim Tcl and Capstone);
-- network access: the build downloads Jim Tcl (crate `jimtcl`) and OpenOCD's Tcl scripts (crate `openocd-tcl`, into `target/openocd-tcl/`) from GitHub. To build offline, set `JIMTCL_SRC_DIR` / `OPENOCD_TCL_DIR` to local copies.
+- network access: the build downloads Jim Tcl (crate `jimtcl`) from GitHub. To build offline, set `JIMTCL_SRC_DIR` to a local copy.
 
 ```powershell
 cd server
@@ -56,9 +56,10 @@ Open a session from a **profile** (`%APPDATA%\aurix-dbg\profiles\<name>.toml`) o
 ```toml
 # %APPDATA%\aurix-dbg\profiles\tc375-lite.toml
 [connect]
-config_files = ["board/infineon/kit_a2g_tc375_lite.cfg", "C:/work/my_board.cfg"]
+device = "TC37x"       # cores and flash of the chip
+config_files = ["C:/work/my_board.cfg"]   # optional: settings of the board
 commands = []          # -c
-search_dirs = []       # -s; the bundled OpenOCD scripts are always searched
+search_dirs = []       # -s
 adapter = "tas_client" # optional: tas_client, winidea, bluebox, sim
 probe = ""             # optional: serial number; a second session on it is refused
 
@@ -74,15 +75,15 @@ curl -X POST http://127.0.0.1:3001/api/v1/sessions -H "Content-Type: application
 .\server\target\debug\aurix-hub.exe tcl targets "reg pc" "mdw 0x70013954 4"   # Tcl console of the only session
 ```
 
-Run a worker by hand (development; it registers with no hub). It takes OpenOCD's options:
+Run a worker by hand (development; it registers with no hub). It takes OpenOCD's options and the device:
 
 ```powershell
-.\server\target\debug\aurix-dbg.exe -s server/target/openocd-tcl/tcl `
-    -f board/infineon/kit_a2g_tc375_lite.cfg -f tc375_lite_example.cfg [-c cmd] [-d3] [-l log.txt]
+.\server\target\debug\aurix-dbg.exe --device TC37x -f tc375_lite_example.cfg [-c cmd] [-d3] [-l log.txt]
 ```
 
 | Option | Meaning |
 |---|---|
+| `--device <name>` | Set up the cores and flash of this device before the scripts: TC33x, TC33xEXT, TC35x, TC36x, TC37x, TC37xEXT, TC38x, TC39x. Without it the scripts have to create the targets. |
 | `-f` / `-c` / `-s` | Script, command, search directory; handled in order, like OpenOCD. `init` runs automatically at the end. |
 | `-d<n>`, `-l <file>` | Debug level 0..3, log file. |
 | `--adapter <name>` | Override the cfg's adapter driver. `sim`: built-in TC37x simulator (used by the tests). |
@@ -113,7 +114,7 @@ Debug Console: `monitor <tcl command>`, e.g. `monitor tc3xx_status`, `monitor sb
 
 ## Installation
 
-The extension ships `aurix-hub.exe`, `aurix-dbg.exe` and OpenOCD's scripts. `aurix-hub install` copies them to a fixed per-user location, which the logon start and MCP configurations use:
+The extension ships `aurix-hub.exe`, `aurix-dbg.exe` and the SVD files. `aurix-hub install` copies them to a fixed per-user location, which the logon start and MCP configurations use:
 
 ```text
 %LOCALAPPDATA%\aurix-dbg\versions\<version>-<hash>\   the files of one build
@@ -311,7 +312,7 @@ GET  /api/v1/svd/definitions                           the peripheral viewer's d
 ```
 
 - **Description:** the device's SVD file bundled with the extension (`svd/` next to the worker; `hub install` copies it), merged with its extra files (TC3xx HSM and SCR). One per session.
-  - Without `load_svd`, the first peripheral operation loads the chip the target configuration names (`tc37x.cpu0` → `TC37x`, `tc37x_ext` → `TC37xEXT`).
+  - Without `load_svd`, the first peripheral operation loads the chip the target configuration names (`tc37x.cpu0` → `TC37x`, `tc37xext` → `TC37xEXT`).
   - VS Code loads the launch configuration's `device`.
   - `load_svd` with `file` loads your own SVD file.
 - **Paths** name a peripheral, cluster, register or field, case-insensitive; arrays as the SVD names their copies (`STM0.CMP[0]`). `describe_peripheral` gives addresses, sizes, access, reset values, fields and value names without touching the target (paged).
@@ -600,7 +601,6 @@ for o in dbg.os_objects("TASK", live_only=True).objects:
 | `winidea-sdk` | Bindings to the winIDEA SDK (`isystemConnect.dll`), loaded at runtime ([README](crates/winidea-sdk/README.md)). |
 | `jimtcl` | Builds Jim Tcl 0.83 from the upstream release. |
 | `jim` | Safe `Interp` API over Jim Tcl. |
-| `openocd-tcl` | Fetches OpenOCD's Tcl scripts (pinned commit of the tricore-oss fork, with corrections: `PATCHES` in its `build.rs`) into `target/openocd-tcl/`; used by the tests and packaged with the extension. |
 | `core` (aurix-core) | Adapter trait and drivers, TriCore target (OCDS, halt/resume/step, triggers, TL1), OpenOCD command set and events, reset sequence, polling, DAQ, CSA unwinder, flash driver, image loader. |
 | `symbols` | DWARF (GHS DWARF 2, GCC): functions, globals, line table, types, locals with location lists, C expression evaluator with assignment. |
 | `mcds` | miniMCDS trace: register setup, message framing, data and program trace decoders, program flow reconstruction. |
@@ -667,29 +667,29 @@ winidea status
 - **Version:** the bindings are generated from the winIDEA 9.21.417 SDK; see the [winidea-sdk README](crates/winidea-sdk/README.md) on version skew.
 
 ```powershell
-aurix-dbg.exe --adapter winidea -s server/target/openocd-tcl/tcl `
-    -f board/infineon/kit_a2g_tc375_lite.cfg -f tc375_lite_example.cfg `
+aurix-dbg.exe --adapter winidea --device TC37x -f tc375_lite_example.cfg `
     -c "winidea workspace C:/ws/app.xjrf" -c "init"
 ```
 
 From VS Code (`configCommands` forwards `-c`):
 
 ```json
-"configCommands": ["adapter driver winidea", "winidea workspace C:/ws/app.xjrf", "init"]
+"adapter": "winidea",
+"configCommands": ["winidea workspace C:/ws/app.xjrf", "init"]
 ```
 
-## Cfg scripts and other derivatives
+## Cfg scripts and devices
 
-The server holds the chip mechanics; the cfg scripts hold board settings and policy:
+The server holds the chip mechanics; the cfg scripts hold the facts of each device, board settings and policy. Those in [`cfg/`](../cfg) are compiled into `aurix-dbg.exe` (`crates/core/src/cfgs.rs`), so no copy can be out of date:
 
 | File | Content |
 |---|---|
-| OpenOCD target cfg (`target/infineon/tc3?x.cfg`, via the board cfg) | TriCore cores with `-coreid`/`-dbgbase`, PFLASH banks. |
-| [`tc3xx_ocds.cfg`](../tc3xx_ocds.cfg) | Generic part of every TC3xx board cfg: finds the chip by target names; creates HSM (`tc3xx_hsm_target 1`), MCS and SCR targets; sets `ocds sync tl1` and step interrupt masking; defines the DFLASH banks; loads `<tc3xx_sbc>_sbc.cfg` when `tc3xx_sbc` names one; diagnostics (`tc3xx_status`, `tc3xx_wdt_status`, `tc3xx_scr_enable`). Its settings are listed at its top. |
-| [`fs26_sbc.cfg`](../fs26_sbc.cfg) | Policy for boards with an NXP FS26 SBC (`tc3xx_sbc fs26`): every reset goes through its `reset_hook`; a halting reset is repeated until it holds; the FS26 watchdog is disarmed once after connecting (running reset before the first reset); a halt while the watchdog may be armed is watched and recovered; its `halt_check_hook` makes `attach_mode halt` reset first. `sbc_status` shows the state. |
+| [`cfg/tc33x.cfg` ... `cfg/tc39x.cfg`](../cfg) | One per device (`--device`): chip name, JTAG IDs, number of cores, PFLASH banks, DFLASH0 size, from the TC3xx User's Manual. |
+| [`cfg/tc3xx_ocds.cfg`](../cfg/tc3xx_ocds.cfg) | Generic part, loaded after the device's file: creates the cores and PFLASH banks; sets `ocds sync tl1` and step interrupt masking; at `init` defines the DFLASH banks, creates HSM (`tc3xx_hsm_target 1`), MCS and SCR targets and loads `<tc3xx_sbc>_sbc.cfg` when `tc3xx_sbc` names one; diagnostics (`tc3xx_status`, `tc3xx_wdt_status`, `tc3xx_scr_enable`). Its settings are listed at its top. |
+| [`cfg/fs26_sbc.cfg`](../cfg/fs26_sbc.cfg) | Policy for boards with an NXP FS26 SBC (`tc3xx_sbc fs26`): every reset goes through its `reset_hook`; a halting reset is repeated until it holds; the FS26 watchdog is disarmed once after connecting (running reset before the first reset); a halt while the watchdog may be armed is watched and recovered; its `halt_check_hook` makes `attach_mode halt` reset first. `sbc_status` shows the state. |
 | [`tc375_lite_example.cfg`](../tc375_lite_example.cfg), [`tc37x_fs26_example.cfg`](../tc37x_fs26_example.cfg) | Example board cfgs, without an SBC and with an FS26 (adapter speed, HSM target, STM suspend). |
 
-For another board or derivative: copy an example, set what the board needs, load `tc3xx_ocds.cfg`. Step by step: [docs/cfg-guide.md](docs/cfg-guide.md). The hub serves the guide, the Tcl command reference and these scripts without a session through the `reference` operation (MCP, REST), so an AI client can write a board cfg before it connects.
+For another board: copy an example and set what the board needs. Step by step: [docs/cfg-guide.md](docs/cfg-guide.md). The hub serves the guide, the Tcl command reference and these scripts without a session through the `reference` operation (MCP, REST), so an AI client can write a board cfg before it connects.
 
 Server commands for the cfgs (details: `help <command>`, [commands.md](docs/commands.md)):
 - **`ocds sync tl1|none`**: all cores halt, resume and step together through TL1 ([below](#multi-core-run-control-ocds-sync-tl1)); `ocds tl1_members`, `ocds step all|single`, `ocds step_timers run|frozen`, `ocds tl1_force`.
@@ -778,7 +778,7 @@ Images and banks:
 - **Formats:** ELF (load segments), Intel HEX, Motorola S-records (S1/S2/S3; lines starting with `;` or `#` are comments), raw binary. Without a type: ELF magic, extension (`.hex`, `.srec`/`.s19`/`.s28`/`.s37`/`.mot`/`.sx`) or first non-comment line.
 - UCB data in an image is skipped with a warning (with `unlock`: an error). Program UCBs with the `ucb` commands ([commands.md](docs/commands.md#user-configuration-blocks-ucb-tc3xx)).
 - **PFLASH layout** by `SCU_CHIPID.CHID`: TC36x/37x/38x/39x/3Ex from a table, like OpenOCD's `aurix_eflash`. Other TC3xx (e.g. TC33x, TC35x): common scheme with a warning (PFn at 0x80000000 + n × 3 MB, up to 3 MB, busy bit 2 + n). A `flash bank` may be smaller than its table entry.
-- **DFLASH:** DFLASH0 (0xAF000000, up to 1 MB) and DFLASH1 (0xAFC00000, 128 KB), same on all variants. `tc3xx_ocds.cfg` defines `dfls0` (where the chip's DF0 size is known, or `tc3xx_dflash0_size` is set; TC377: 256 KB) and `dfls1` (HSM data, 128 KB).
+- **DFLASH:** DFLASH0 (0xAF000000, up to 1 MB) and DFLASH1 (0xAFC00000, 128 KB), same on all variants. `tc3xx_ocds.cfg` defines `dfls0` with the device's size (128 KB to 1 MB) and `dfls1` (HSM data, 128 KB) at `init`.
   - Image data in a DFLASH bank is programmed with the rest, in 8-byte pages: bytes the image leaves out of a page become 0, other pages stay erased.
   - A changed 4 KB sector is erased first. What the application stored there and the image does not contain is lost. To leave the DFLASH alone, set `tc3xx_dflash 0`: its data in an image is then skipped with a warning.
   - Complement sensing mode (PROCONUSR.MODE): 2 KB sectors, half the addresses; touched sectors are always erased and programmed, because an erase check or a read is not conclusive there.

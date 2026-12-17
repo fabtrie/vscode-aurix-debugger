@@ -125,13 +125,13 @@ pub static ENTRIES: &[Entry] = &[
     e!(Adapter, "adapter driver", "<name>", "Select the probe driver: `tas_client`, `sim`, `winidea`, `bluebox`.",
         "`tas_client` talks to a TasServer (miniWiggler, DAS), `winidea` drives a winIDEA instance through its SDK, \
          `bluebox` talks to an iSYSTEM BlueBox over USB without winIDEA, `sim` is the built-in simulated TC37x. \
-         The server's `--adapter` option overrides the cfg's choice. Must come before the driver's own commands."),
+         Default `tas_client`. The server's `--adapter` option overrides the cfg's choice. Must come before the driver's own commands."),
     e!(Adapter, "adapter name", "", "The driver in use (after any `--adapter` override).",
         "Cfg scripts branch on it to skip what a backend cannot do: \
          `if {[adapter name] eq \"tas_client\"} { ... }`."),
     e!(Adapter, "adapter list", "", "List the drivers this build supports."),
     e!(Adapter, "adapter speed", "[<kHz>]", "Set the DAP clock; without an argument, show it.",
-        "Applies at once when given after `init`. The BlueBox rounds down to 100 MHz divided by an integer (1 to 25 MHz)."),
+        "Default 5000. Applies at once when given after `init`. The BlueBox rounds down to 100 MHz divided by an integer (1 to 25 MHz)."),
     e!(Adapter, "adapter serial", "<serial>", "Pick the probe by serial number when several are plugged in."),
     e!(Adapter, "adapter debug_password", "[none | -env <variable> | <PW0> .. <PW7>]",
         "Set the debug password of a locked device (`UCB_DBG`); without an argument, say whether one is set.",
@@ -358,7 +358,8 @@ pub static ENTRIES: &[Entry] = &[
          TCF contexts (the Peripheral View does)."),
     // --- flash ---------------------------------------------------------------------------
     e!(Flash, "flash bank", "<name> <driver> <base> <size> <chip_width> <bus_width> <target> [<option> ...]",
-        "Declare a flash bank (drivers `tc3x_eflash`, `aurix_eflash`)."),
+        "Declare a flash bank (drivers `tc3x_eflash`, `aurix_eflash`), or replace the one of that name.",
+        "The device setting declares all banks of the chip; a board cfg needs this only for other sizes."),
     e!(Flash, "flash banks", "", "List the flash banks (also `flash list`)."),
     e!(Flash, "flash info", "<bank>", "Probe a bank and show its geometry (also `flash probe`)."),
     e!(Flash, "flash erase_check", "<bank>", "Show which sectors of a bank are erased."),
@@ -498,7 +499,8 @@ pub static ENTRIES: &[Entry] = &[
     e!(Script, "usage", "[<command>]", "Show the arguments of a command (all commands without an argument)."),
     e!(Script, "add_help_text", "<command> <text>", "Document a command, e.g. a proc of a cfg script, for `help`."),
     e!(Script, "add_usage_text", "<command> <text>", "Give a command's arguments for `help` and `usage`."),
-    e!(Script, "script", "<file>", "Run a Tcl file, looked up in the search directories."),
+    e!(Script, "script", "<file>", "Run a Tcl file, looked up in the search directories.",
+        "`fs26_sbc.cfg` is part of the server. `tc3xx_ocds.cfg` is too, but already loaded for the device: loading a copy is an error."),
     e!(Script, "find", "<file>", "The path of a file in the search directories."),
     e!(Script, "add_script_search_dir", "<directory>", "Add a directory to search for `script` and `find`."),
     e!(Script, "echo", "[-n] <text>", "Print a message to the log."),

@@ -5,11 +5,11 @@ Control and inspect AURIX targets through the aurix-dbg hub: open debug sessions
 
 A session is one board connection (one worker process). `list_sessions` shows the open ones; `open_session` starts one from a profile (`list_profiles`) or configuration scripts and can run the launch steps of a VS Code launch configuration: symbols, flash, reset, breakpoints, run to a function. The session operations take a `session` (ID or name); it can be left out while exactly one session is open.
 
-A board without a profile needs cfg scripts: `reference` (topic `cfg`) explains how to write a board cfg and a profile, and serves the Tcl command reference and the aurix-dbg scripts to copy. It needs no session.
+A board without a profile needs its `device` (e.g. `TC38x`) and, if it has special settings such as a safety SBC, a board cfg: `reference` (topic `cfg`) explains how to write it and a profile, and serves the Tcl command reference. It needs no session.
 
 Every client shares a session with the others: actions taken here are reflected in a connected VS Code debug session (TCF) and the other way round, e.g. a breakpoint set here shows up there and a halt from VS Code is seen in `wait_state` and the event stream. A client that needs the target to itself takes the control lease (`acquire_control`).
 
-Targets are named as in the OpenOCD configuration (e.g. `tc37x.cpu0`); `targets` lists them. Addresses accept numbers or strings in decimal or `0x` hex; memory contents are hex strings.
+Targets are named after the device (e.g. `tc37x.cpu0`); `targets` lists them. Addresses accept numbers or strings in decimal or `0x` hex; memory contents are hex strings.
 """
 
 from __future__ import annotations
@@ -219,11 +219,16 @@ class ConnectSpec:
 
     adapter: str | None = None
     """Adapter driver (`tas_client`, `winidea`, `bluebox`, `sim`); default: what the scripts
-    select."""
+    select, else `tas_client`."""
     commands: list[str] | None = None
     """Tcl commands (`-c`), run after the scripts."""
     config_files: list[str] | None = None
-    """Configuration scripts (`-f`), searched in `search_dirs` and the bundled OpenOCD scripts."""
+    """Configuration scripts (`-f`) with the settings of the board, searched in `search_dirs`; none
+    are needed for a board without special settings."""
+    device: str | None = None
+    """The AURIX device on the board: `TC33x`, `TC33xEXT`, `TC35x`, `TC36x`, `TC37x`, `TC37xEXT`,
+    `TC38x` or `TC39x`. Sets up its cores and flash banks before the scripts run. Required, here or
+    in the profile."""
     probe: str | None = None
     """Probe serial number, to refuse a second session on the same probe."""
     search_dirs: list[str] | None = None
@@ -239,6 +244,7 @@ class ConnectSpec:
             adapter=d.get("adapter"),
             commands=d.get("commands"),
             config_files=d.get("config_files"),
+            device=d.get("device"),
             probe=d.get("probe"),
             search_dirs=d.get("search_dirs"),
             ucb_write=d.get("ucb_write"),
@@ -1859,8 +1865,9 @@ class GeneratedClient:
     def open_session(self, *, acquire_control: bool | None = None, close_on_error: bool | None = None, connect: ConnectSpec | None = None, launch: LaunchRequest | None = None, name: str | None = None, owner_pid: int | None = None, profile: str | None = None, wait_s: int | None = None) -> SessionInfo:
         """Open a session: start a worker for a board, connect, and run the launch steps.
 
-        Give a `profile` (see `list_profiles`), or `connect` with the configuration scripts, or
-        both: the arguments override the profile. Without `launch` (and without a `[launch]` part
+        Give a `profile` (see `list_profiles`), or `connect` with the `device` on the board
+        (e.g. `TC38x`) and its configuration scripts, if it needs any, or both: the arguments
+        override the profile. Without `launch` (and without a `[launch]` part
         in the profile) the session only connects. Opening a session connects to the hardware and
         may reset the target.
 
@@ -1906,7 +1913,7 @@ class GeneratedClient:
 
     def reference(self, *, topic: str | None = None) -> Reference:
         """How to write the cfg scripts and profiles a session opens with, the Tcl command
-        reference, and the aurix-dbg cfg scripts to copy next to a board cfg. Needs no session.
+        reference, and the cfg scripts that are part of the server. Needs no session.
 
         Read topic `cfg` before writing a board cfg or a profile. `commands` lists every Tcl
         command (cfg scripts, the `tcl` operation); a command name (`reset_config`, `suspend add`)

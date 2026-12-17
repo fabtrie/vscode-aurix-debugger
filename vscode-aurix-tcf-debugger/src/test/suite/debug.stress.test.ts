@@ -36,13 +36,13 @@ function getDebugConfig(): vscode.DebugConfiguration | undefined {
 		request: 'launch',
 		name: 'AURIX Stress',
 		symbolFiles: [program],
-		// aurix-dbg scripts, ';'-separated (OpenOCD -s / -f).
+		// Board scripts, ';'-separated.
 		searchDirs: getEnvList('AURIX_TEST_SEARCH_DIRS'),
 		configFiles: getEnvList('AURIX_TEST_CONFIG_FILES'),
 		host: '127.0.0.1',
 		port: 1534,
 		stopOnEntry: true,
-		device: 'TC37x',
+		device: getEnv('AURIX_TEST_DEVICE') ?? 'TC37x',
 		workspace: getEnv('AURIX_TEST_WORKSPACE')
 	};
 	return config;

@@ -16,9 +16,8 @@ fn server(hsm: bool, settings: &str) -> Server {
     let s = Server::new();
     s.cx().with(|c| {
         c.adapter_override = Some("sim".into());
-        c.search_dirs.push(PathBuf::from(openocd_tcl::TCL_DIR));
     });
-    s.interp.eval_global("script board/infineon/kit_a2g_tc375_lite.cfg").unwrap();
+    aurix_core::cfgs::load_device(&s.cx(), "TC37x").unwrap();
     if hsm {
         s.interp.eval_global("target create tc37x.hsm cortex_m -coreid 6 -ocmts [tc37x.cpu0 cget -ocmts]; targets tc37x.cpu0").unwrap();
     }

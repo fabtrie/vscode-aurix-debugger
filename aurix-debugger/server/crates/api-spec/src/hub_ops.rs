@@ -17,8 +17,9 @@ api! {
 
     /// Open a session: start a worker for a board, connect, and run the launch steps.
     ///
-    /// Give a `profile` (see `list_profiles`), or `connect` with the configuration scripts, or
-    /// both: the arguments override the profile. Without `launch` (and without a `[launch]` part
+    /// Give a `profile` (see `list_profiles`), or `connect` with the `device` on the board
+    /// (e.g. `TC38x`) and its configuration scripts, if it needs any, or both: the arguments
+    /// override the profile. Without `launch` (and without a `[launch]` part
     /// in the profile) the session only connects. Opening a session connects to the hardware and
     /// may reset the target.
     ///
@@ -38,7 +39,7 @@ api! {
     op list_profiles [hub]: GET "/api/v1/profiles" (NoArgs) -> ProfileList;
 
     /// How to write the cfg scripts and profiles a session opens with, the Tcl command
-    /// reference, and the aurix-dbg cfg scripts to copy next to a board cfg. Needs no session.
+    /// reference, and the cfg scripts that are part of the server. Needs no session.
     ///
     /// Read topic `cfg` before writing a board cfg or a profile. `commands` lists every Tcl
     /// command (cfg scripts, the `tcl` operation); a command name (`reset_config`, `suspend add`)

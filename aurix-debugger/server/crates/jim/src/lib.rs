@@ -21,6 +21,7 @@ extern "C" {
     fn rj_free(interp: *mut RawInterp);
     fn rj_eval(interp: *mut RawInterp, script: *const c_char, global: c_int) -> c_int;
     fn rj_eval_file(interp: *mut RawInterp, path: *const c_char) -> c_int;
+    fn rj_eval_source(interp: *mut RawInterp, name: *const c_char, script: *const c_char) -> c_int;
     fn rj_result(interp: *mut RawInterp, len: *mut c_int) -> *const c_char;
     fn rj_error_message(interp: *mut RawInterp, len: *mut c_int) -> *const c_char;
     fn rj_set_result(interp: *mut RawInterp, s: *const c_char, len: c_int);
@@ -77,6 +78,13 @@ impl Interp {
     pub fn eval_file(&self, path: &str) -> CmdResult {
         let s = cstring(path);
         let rc = unsafe { rj_eval_file(self.raw, s.as_ptr()) };
+        self.finish(rc)
+    }
+
+    /// Evaluates the text of a script at global level; error messages name it `name`.
+    pub fn eval_source(&self, name: &str, script: &str) -> CmdResult {
+        let (n, s) = (cstring(name), cstring(script));
+        let rc = unsafe { rj_eval_source(self.raw, n.as_ptr(), s.as_ptr()) };
         self.finish(rc)
     }
 

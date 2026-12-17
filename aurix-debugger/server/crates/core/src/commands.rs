@@ -6,6 +6,7 @@ use std::time::Duration;
 use jim::{list, CmdResult, Interp};
 
 use crate::adapter;
+use crate::cfgs;
 use crate::ctx::{Cx, Mode, Ocmts, Shared, Tap};
 use crate::error::Error;
 use crate::events::{emit, Event};
@@ -348,21 +349,26 @@ fn current(cx: &Cx) -> Result<usize, String> {
 
 // --- configuration -------------------------------------------------------------------
 
+/// `adapter driver <name>`; the session's `--adapter` replaces the name.
+pub(crate) fn select_driver(cx: &Cx, name: &str) -> Result<(), String> {
+    if !adapter::DRIVERS.contains(&name) {
+        return Err(format!(
+            "The specified debug interface was not found ({name})\nThe following debug adapters are available: {}",
+            adapter::DRIVERS.join(", ")
+        ));
+    }
+    cx.with(|c| {
+        c.adapter_name = Some(name.to_string());
+        let effective = c.adapter_override.clone().unwrap_or_else(|| name.to_string());
+        c.adapter = adapter::create(&effective);
+    });
+    Ok(())
+}
+
 fn cmd_adapter(cx: &Cx, a: &[&str]) -> CmdResult {
     match a.get(1).copied() {
         Some("driver") => {
-            let name = a.get(2).ok_or("usage: adapter driver <name>")?.to_string();
-            if !adapter::DRIVERS.contains(&name.as_str()) {
-                return Err(format!(
-                    "The specified debug interface was not found ({name})\nThe following debug adapters are available: {}",
-                    adapter::DRIVERS.join(", ")
-                ));
-            }
-            cx.with(|c| {
-                c.adapter_name = Some(name.clone());
-                let effective = c.adapter_override.clone().unwrap_or(name);
-                c.adapter = adapter::create(&effective);
-            });
+            select_driver(cx, a.get(2).ok_or("usage: adapter driver <name>")?)?;
             ok()
         }
         // The driver actually in use, which `--adapter` may have overridden.
@@ -857,7 +863,11 @@ fn cmd_flash(cx: &Cx, a: &[&str]) -> CmdResult {
                 target,
                 extra: a[9..].iter().map(|s| s.to_string()).collect(),
             };
-            cx.with(|c| c.flash_banks.push(bank));
+            // A bank defined again replaces the first: two of them would program the same flash twice.
+            cx.with(|c| match c.flash_banks.iter_mut().find(|b| b.name == bank.name) {
+                Some(b) => *b = bank,
+                None => c.flash_banks.push(bank),
+            });
             ok()
         }
         Some("banks") | Some("list") => Ok(cx.with(|c| {
@@ -1161,13 +1171,27 @@ fn tcl_path(p: &Path) -> String {
 
 fn cmd_find(cx: &Cx, a: &[&str]) -> CmdResult {
     let name = a.get(1).ok_or("usage: find <file>")?;
-    find_file(cx, name).map(|p| tcl_path(&p)).ok_or_else(|| format!("Can't find {name}"))
+    if let Some(why) = cfgs::refused(name) {
+        return Err(why);
+    }
+    find_file(cx, name).map(|p| tcl_path(&p)).ok_or_else(|| not_found(name))
 }
 
 fn cmd_script(cx: &Cx, a: &[&str]) -> CmdResult {
     let name = a.get(1).ok_or("usage: script <file>")?;
-    let path = find_file(cx, name).ok_or_else(|| format!("Can't find {name}"))?;
+    if let Some(why) = cfgs::refused(name) {
+        return Err(why);
+    }
+    // The server's own policy first: a copy in the project may be from an older version.
+    if let Some(r) = cfgs::run_policy(cx, name) {
+        return r;
+    }
+    let path = find_file(cx, name).ok_or_else(|| not_found(name))?;
     cx.interp.eval_file(&tcl_path(&path))
+}
+
+fn not_found(name: &str) -> String {
+    format!("Can't find {name}{}", cfgs::missing_hint(name))
 }
 
 fn cmd_echo(_cx: &Cx, a: &[&str]) -> CmdResult {

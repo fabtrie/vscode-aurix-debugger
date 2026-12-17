@@ -32,7 +32,7 @@ An entry is a path, or an object:
 - Images other than ELF carry no debug information: list the ELF in `symbolFiles` too. `symbolFiles` are never flashed.
 - Use the post-build HEX if the build patches CRCs or fills gaps after linking.
 - Image data outside the flash (e.g. initialized RAM in a post-build HEX) is skipped with a warning.
-- Data flash (DFLASH) records are programmed where the cfg defines a bank (`dfls0`, `dfls1`, see [board setup](board-setup.md)). A 4 KB sector that differs from the image is erased first, so data the application stored in it is lost. `set tc3xx_dflash 0` in the board cfg leaves the data flash alone.
+- Data flash (DFLASH) records are programmed too (DFLASH0 and DFLASH1). A 4 KB sector that differs from the image is erased first, so data the application stored in it is lost. `set tc3xx_dflash 0` in the board cfg leaves the data flash alone.
 - `verifyFlash` (default `true`) reads the programmed sectors back and compares them with the image.
 - UCB records in a HEX file are not programmed with the flash. With `ucbWrite`, they are reviewed after flashing and written only when you confirm them in the UCBs panel (see [Writing](#writing)).
 

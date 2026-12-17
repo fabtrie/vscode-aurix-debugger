@@ -16,9 +16,8 @@ fn server(settings: &str) -> Server {
     let s = Server::new();
     s.cx().with(|c| {
         c.adapter_override = Some("sim".into());
-        c.search_dirs.push(PathBuf::from(openocd_tcl::TCL_DIR));
     });
-    s.interp.eval_global("script board/infineon/kit_a2g_tc375_lite.cfg").unwrap();
+    aurix_core::cfgs::load_device(&s.cx(), "TC37x").unwrap();
     s.interp
         .eval_global("ocds sync tl1; suspend add cores; set ::resets 0; proc count_reset {mode} { incr ::resets; reset $mode }; reset_hook count_reset")
         .unwrap();

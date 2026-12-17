@@ -2,24 +2,27 @@
 //!
 //! The hub (`aurix-hub`) starts it with `--hub <url> --session <id>`; the worker then listens on
 //! free loopback ports and registers them with the hub. Run by hand (development, tests) it
-//! takes the same options as OpenOCD:
-//!   aurix-dbg -s <dir> -f board/infineon/kit_a2g_tc375_lite.cfg -f my_board.cfg [-c cmd] [-d3]
+//! takes OpenOCD's options, and the device instead of OpenOCD's board and target scripts:
+//!   aurix-dbg --device TC38x -f my_board.cfg [-c cmd] [-d3]
 
 use std::path::Path;
 use std::process::exit;
 
-use aurix_core::{log, log_error, log_info, log_user, telnet, Server};
+use aurix_core::{cfgs, log, log_error, log_info, log_user, telnet, Server};
 
 const HELP: &str = "\
 aurix-dbg - OpenOCD-compatible AURIX debug server over Infineon TAS (the worker of one board)
 
 Usage: aurix-dbg [options]
-  -f, --file <cfg>        run a configuration script (searched in -s dirs)
+      --device <name>     set up the cores and flash of this device, before any script: TC33x,
+                          TC33xEXT, TC35x, TC36x, TC37x, TC37xEXT, TC38x, TC39x
+  -f, --file <cfg>        run a configuration script (searched in -s dirs); its folder is searched too
   -c, --command <cmd>     run a Tcl command
   -s, --search <dir>      add a script search directory
   -d<n>, --debug <n>      debug level 0..3 (default 2)
   -l, --log_output <file> append log to file
-      --adapter <driver>  force the adapter driver (tas_client, sim, winidea, bluebox)
+      --adapter <driver>  force the adapter driver (tas_client, sim, winidea, bluebox; default
+                          tas_client)
       --hub <url>         register with the hub at <url> (set by aurix-hub)
       --session <id>      the hub's session ID (set by aurix-hub)
       --ucb-write         allow writing UCBs (`ucb write`; launch configuration ucbWrite)
@@ -44,6 +47,7 @@ fn main() {
     let server = Server::new();
     let cx = server.cx();
     let mut actions = Vec::new();
+    let mut device: Option<String> = None;
     let mut hub: Option<String> = None;
     let mut session: Option<String> = None;
     let mut log_file: Option<String> = None;
@@ -57,6 +61,10 @@ fn main() {
             })
         };
         match a {
+            "--device" => {
+                device = Some(value(i));
+                i += 1;
+            }
             "-f" | "--file" => {
                 actions.push(Action::File(value(i)));
                 i += 1;
@@ -126,7 +134,21 @@ fn main() {
     }
 
     log_info!("aurix-dbg {} - OpenOCD-compatible AURIX debugger over TAS", env!("CARGO_PKG_VERSION"));
+    let r = match &device {
+        Some(d) => cfgs::load_device(&cx, d),
+        None => cfgs::set_defaults(&cx),
+    };
+    if let Err(e) = r {
+        log_error!("{e}");
+        exit(1);
+    }
     for act in actions {
+        // Files a cfg loads by name (a safety-SBC policy of its own) are usually next to it.
+        if let Action::File(f) = &act {
+            if let Some(dir) = Path::new(f).parent().filter(|d| d.is_absolute()) {
+                cx.with(|c| c.search_dirs.push(dir.to_path_buf()));
+            }
+        }
         let r = match &act {
             Action::File(f) => server.interp.eval_global(&format!("script {}", jim::quote(f))),
             Action::Command(c) => server.interp.eval_global(c),

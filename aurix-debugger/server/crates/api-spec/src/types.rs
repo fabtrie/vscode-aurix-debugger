@@ -1909,7 +1909,13 @@ impl LaunchStatus {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectSpec {
-    /// Configuration scripts (`-f`), searched in `search_dirs` and the bundled OpenOCD scripts.
+    /// The AURIX device on the board: `TC33x`, `TC33xEXT`, `TC35x`, `TC36x`, `TC37x`, `TC37xEXT`,
+    /// `TC38x` or `TC39x`. Sets up its cores and flash banks before the scripts run. Required, here or
+    /// in the profile.
+    #[serde(default)]
+    pub device: Option<String>,
+    /// Configuration scripts (`-f`) with the settings of the board, searched in `search_dirs`; none
+    /// are needed for a board without special settings.
     #[serde(default)]
     pub config_files: Vec<String>,
     /// Tcl commands (`-c`), run after the scripts.
@@ -1919,7 +1925,7 @@ pub struct ConnectSpec {
     #[serde(default)]
     pub search_dirs: Vec<String>,
     /// Adapter driver (`tas_client`, `winidea`, `bluebox`, `sim`); default: what the scripts
-    /// select.
+    /// select, else `tas_client`.
     #[serde(default)]
     pub adapter: Option<String>,
     /// Probe serial number, to refuse a second session on the same probe.

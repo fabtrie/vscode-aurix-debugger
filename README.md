@@ -39,10 +39,7 @@ The extension installs its debug server to `%LOCALAPPDATA%\aurix-dbg` and keeps 
 
 ## Quick start
 
-1. Copy `tc3xx_ocds.cfg` and an example board script from the [`aurix-debugger`](aurix-debugger) folder into your project, e.g. into `debug/`, and adapt the board script (see [Board setup](#board-setup)):
-   - `tc375_lite_example.cfg`: board without a safety SBC
-   - `tc37x_fs26_example.cfg` (with `fs26_sbc.cfg`): board with an NXP FS26
-2. Create `.vscode/launch.json`:
+1. Create `.vscode/launch.json`:
 
    ```json
    {
@@ -52,18 +49,17 @@ The extension installs its debug server to `%LOCALAPPDATA%\aurix-dbg` and keeps 
          "type": "aurixdbg",
          "request": "launch",
          "name": "AURIX Debug",
-         "searchDirs": ["${workspaceFolder}/debug"],
-         "configFiles": ["board/infineon/kit_a2g_tc375_lite.cfg", "tc375_lite_example.cfg"],
+         "device": "TC37x",
          "symbolFiles": ["${workspaceFolder}/build/app.elf"],
          "flashFiles": ["${workspaceFolder}/build/app.hex"],
          "enableFlashing": true,
-         "ortiFile": "${workspaceFolder}/build/Os_Trace.ORT",
-         "device": "TC37x"
+         "ortiFile": "${workspaceFolder}/build/Os_Trace.ORT"
        }
      ]
    }
    ```
 
+2. Does your board have a safety SBC, or does the application check its peripherals? Then add a board script to `configFiles` (see [Board setup](#board-setup)).
 3. Press `F5`. The target is flashed, reset and runs. Pause it from the toolbar.
 
 ## Launch configuration
@@ -71,10 +67,11 @@ The extension installs its debug server to `%LOCALAPPDATA%\aurix-dbg` and keeps 
 | Attribute | Description |
 |---|---|
 | **Connection** | |
-| `configFiles` | Configuration scripts, in order. The OpenOCD board scripts (`board/infineon/...`) are bundled. |
+| `device` | The AURIX device, e.g. `TC38x`: sets up its cores and flash, and selects its registers for the Peripheral view. Required unless `profile` or `session` names the board. |
+| `configFiles` | Scripts with the settings of your board, in order ([Board setup](#board-setup)) |
 | `searchDirs` | Folders searched for the configuration scripts |
 | `configCommands` | Tcl commands run after the scripts, e.g. `"set tc3xx_scr_target 1"` |
-| `adapter` | Probe driver: `tas_client` (miniWiggler), `bluebox`, `winidea`. Default: what the scripts select. |
+| `adapter` | Probe driver: `tas_client` (miniWiggler), `bluebox`, `winidea`. Default: what the scripts select, else `tas_client`. |
 | `probe` | Serial number of the probe, when several are connected |
 | `profile` | Session profile stored with the hub; replaces the attributes above (set attributes override its parts) |
 | **Program** | |
@@ -283,10 +280,10 @@ When a session ends, the positions of its tabs (Disassembly, Live Watch panels, 
 
 ## Board setup
 
-Configuration scripts tell the debugger the chip, the probe and how to reset the board.
+`device` sets the chip up: cores, program and data flash. A **board script** adds what is special about your board, e.g. its safety SBC, the DAP clock or the peripherals to suspend while the cores are halted.
 
-- `tc3xx_ocds.cfg`: shared by every TC3xx board. Don't change it; your board script loads it.
-- `tc375_lite_example.cfg` (no safety SBC) and `tc37x_fs26_example.cfg` (NXP FS26, policy in `fs26_sbc.cfg`): **examples**. Start your board script from one and keep only what your board needs.
+- Start from an example in [`aurix-debugger`](aurix-debugger) and keep only what your board needs: `tc375_lite_example.cfg` (no safety SBC) or `tc37x_fs26_example.cfg` (NXP FS26).
+- Put it into your project and name it in `configFiles`, e.g. `"configFiles": ["debug/my_board.cfg"]`.
 - **Attach mode:** `"configCommands": ["attach_mode halt", "init"]` attaches and halts where the application is. Others: `passive`, `hot` (default), `reset_halt`, `reset_run`.
 - **BlueBox:** `"adapter": "bluebox"`. The winIDEA 9.21.417 installation is found in the usual install folders.
 - **Password-protected devices:** `adapter debug_password -env <variable>` and `reset_config connect_assert_srst` in the board script. The password is read from the environment variable and never logged.
@@ -344,6 +341,6 @@ Support, maintenance and any guarantees are agreed individually. Contact: `<supp
 
 The code in this repository, the extension and the `aurix-dbg` debug server, is released under the MIT License - see [`LICENSE`](LICENSE).
 
-The Infineon SVD files and the OpenOCD scripts under `vscode-aurix-tcf-debugger/bin/`, and the third-party code built into `aurix-dbg.exe`, keep their own licenses - see [`THIRD_PARTY_NOTICES.md`](vscode-aurix-tcf-debugger/THIRD_PARTY_NOTICES.md).
+The Infineon SVD files under `vscode-aurix-tcf-debugger/bin/` and the third-party code built into `aurix-dbg.exe`, keep their own licenses - see [`THIRD_PARTY_NOTICES.md`](vscode-aurix-tcf-debugger/THIRD_PARTY_NOTICES.md).
 
 AURIX&trade; and TriCore&trade; are trademarks of Infineon Technologies AG; iSYSTEM, BlueBox and winIDEA are trademarks of their respective owner. This project is independent and not affiliated with or endorsed by either.

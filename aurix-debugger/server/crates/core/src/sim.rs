@@ -60,8 +60,8 @@ pub const APP_MARKER: u32 = 0x7000_F000;
 pub const APP_DRIVER_STATE: u32 = 0x6000_F000;
 pub const APP_MARKER_DEBUGGER: u32 = 0xDEB0_0001;
 
-/// The simulated board's settings, as a board's own cfg makes them after the target cfg: the HSM as a
-/// target (before tc3xx_ocds.cfg), the peripheral suspend list ([`SIM_PERIPHS`], by their names in
+/// The simulated board's settings, as a board's own cfg makes them: the HSM as a
+/// target, the peripheral suspend list ([`SIM_PERIPHS`], by their names in
 /// the bundled SVD description).
 pub const SIM_BOARD_SETTINGS: &str = "
 set tc3xx_hsm_target 1

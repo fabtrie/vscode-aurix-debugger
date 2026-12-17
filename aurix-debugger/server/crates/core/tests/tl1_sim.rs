@@ -17,9 +17,8 @@ fn server(settings: &str) -> Server {
     let s = Server::new();
     s.cx().with(|c| {
         c.adapter_override = Some("sim".into());
-        c.search_dirs.push(PathBuf::from(openocd_tcl::TCL_DIR));
     });
-    s.interp.eval_global("script board/infineon/kit_a2g_tc375_lite.cfg").unwrap();
+    aurix_core::cfgs::load_device(&s.cx(), "TC37x").unwrap();
     s.interp.eval_global(settings).unwrap();
     s.interp.eval("init").unwrap();
     s
@@ -56,7 +55,7 @@ fn wait_polling(s: &Server, what: &str, f: impl Fn(&Server) -> bool) {
 
 #[test]
 fn without_sync_no_trigger_register_is_written_and_cores_run_alone() {
-    let s = server("");
+    let s = server("ocds sync none");
     assert_eq!(s.interp.eval("ocds sync").unwrap(), "none");
     s.interp.eval("halt 1000").unwrap();
     assert_eq!(halted(&s), [true, false, false], "a halt of cpu0 stopped other cores");

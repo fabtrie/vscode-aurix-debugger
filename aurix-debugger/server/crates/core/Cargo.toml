@@ -27,4 +27,3 @@ winidea = ["dep:winidea-sdk"]
 bluebox = ["dep:bluebox"]
 
 [dev-dependencies]
-openocd-tcl.workspace = true

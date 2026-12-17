@@ -22,6 +22,8 @@ const EVER: u32 = 1 << 4;
 
 #[derive(Clone)]
 pub struct SimDmu {
+    /// SCU_CHIPID.
+    pub chip_id: u32,
     pub ucb: Vec<Content>,
     /// Installed at the last reset.
     pub confirm: [u32; 3],
@@ -98,6 +100,7 @@ impl SimDmu {
             put32(&mut ucb[5], 4 * i as u16, w);
         }
         let mut s = SimDmu {
+            chip_id: SIM_CHIP_ID,
             ucb,
             confirm: [0; 3],
             protect: 0,
@@ -314,7 +317,7 @@ impl SimDmu {
             HF_STATUS => 0,
             HF_ERRSR => self.errsr,
             ucb::HF_PROTECT => self.protect,
-            ucb::SCU_CHIPID => SIM_CHIP_ID,
+            ucb::SCU_CHIPID => self.chip_id,
             a if ucb::HF_CONFIRM.contains(&a) => self.confirm[ucb::HF_CONFIRM.iter().position(|&x| x == a).unwrap()],
             a if (ucb::BASE as u64..ucb::END).contains(&(a as u64)) => {
                 if self.read_blocked(a) {

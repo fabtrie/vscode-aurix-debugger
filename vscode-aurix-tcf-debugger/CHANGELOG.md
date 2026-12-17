@@ -2,6 +2,12 @@
 
 All notable changes to the "AURIX™ Debugger" extension will be documented in this file.
 
+## 1.1.1
+
+### Fixed
+
+- connecting to a TC38x over TAS with the bundled TC38x cfgs failed with "wrong target configuration?": they expected the JTAG ID of the TC39x (0x20205083 instead of 0x10206083)
+
 ## 1.1.0
 
 ### Added

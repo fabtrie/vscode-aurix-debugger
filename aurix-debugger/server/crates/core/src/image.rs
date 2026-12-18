@@ -2,7 +2,9 @@
 //! Motorola S-records and raw binary (OpenOCD `write_image` types elf/ihex/s19/bin).
 
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Section {
@@ -39,6 +41,51 @@ impl ImageFile {
     pub fn load(&self) -> Result<Image, String> {
         Image::load(Path::new(&self.path), self.offset, self.kind.as_deref())
     }
+
+    /// The image together with what is told about it once it is programmed.
+    pub fn read(&self) -> Result<(Image, FlashedFile), String> {
+        let path = Path::new(&self.path);
+        let stamp = FileStamp::of(path);
+        let bytes = read_file(path)?;
+        let img = Image::parse(path, &bytes, self.offset, self.kind.as_deref())?;
+        let ranges = img.sections.iter().map(|s| s.addr as u64..s.end()).collect();
+        let elf = bytes.starts_with(ELF_MAGIC).then(|| Arc::new(bytes));
+        Ok((img, FlashedFile { path: path.to_path_buf(), stamp, elf, ranges }))
+    }
+}
+
+const ELF_MAGIC: &[u8] = b"\x7fELF";
+
+fn read_file(path: &Path) -> Result<Vec<u8>, String> {
+    std::fs::read(path).map_err(|e| format!("couldn't open image file {}: {e}", path.display()))
+}
+
+/// Modification time and length of a file: another stamp means other contents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+impl FileStamp {
+    /// `None`: the file cannot be accessed.
+    pub fn of(path: &Path) -> Option<FileStamp> {
+        let m = std::fs::metadata(path).ok()?;
+        Some(FileStamp { modified: m.modified().ok(), len: m.len() })
+    }
+}
+
+/// A file that was programmed ([`crate::Event::Flashed`]).
+#[derive(Clone, Debug)]
+pub struct FlashedFile {
+    pub path: PathBuf,
+    /// Of the file when it was read.
+    pub stamp: Option<FileStamp>,
+    /// The contents of an ELF file: they are what is on the chip, whatever a build has written to
+    /// the file since.
+    pub elf: Option<Arc<Vec<u8>>>,
+    /// The addresses it has data for.
+    pub ranges: Vec<std::ops::Range<u64>>,
 }
 
 fn u16le(b: &[u8], o: usize) -> Result<u16, String> {
@@ -80,14 +127,18 @@ impl Image {
     /// alias of s19); by default it is detected with [`Image::detect`]. `offset` is added to all
     /// addresses (the base address for binary files).
     pub fn load(path: &Path, offset: u32, kind: Option<&str>) -> Result<Image, String> {
-        let bytes = std::fs::read(path).map_err(|e| format!("couldn't open image file {}: {e}", path.display()))?;
-        let kind = kind.map_or_else(|| Image::detect(path, &bytes).to_string(), |k| k.to_ascii_lowercase());
-        let text = |what: &str| std::str::from_utf8(&bytes).map_err(|_| format!("{what} file is not text"));
+        Image::parse(path, &read_file(path)?, offset, kind)
+    }
+
+    /// [`Image::load`] of the contents of the file `path`.
+    fn parse(path: &Path, bytes: &[u8], offset: u32, kind: Option<&str>) -> Result<Image, String> {
+        let kind = kind.map_or_else(|| Image::detect(path, bytes).to_string(), |k| k.to_ascii_lowercase());
+        let text = |what: &str| std::str::from_utf8(bytes).map_err(|_| format!("{what} file is not text"));
         let mut img = match kind.as_str() {
-            "elf" => Image::from_elf(&bytes)?,
+            "elf" => Image::from_elf(bytes)?,
             "ihex" => Image::from_ihex(text("Intel HEX")?)?,
             "s19" | "srec" => Image::from_srec(text("S-record")?)?,
-            "bin" => Image::from_sections(vec![Section { addr: 0, data: bytes }]),
+            "bin" => Image::from_sections(vec![Section { addr: 0, data: bytes.to_vec() }]),
             other => return Err(format!("unsupported image type '{other}' (supported: elf, ihex, s19, bin)")),
         };
         if offset != 0 {
@@ -101,7 +152,7 @@ impl Image {
     /// The image type of a file (elf, ihex, s19 or bin): from its ELF magic, its extension, or
     /// for other text files the first line that is not a comment.
     pub fn detect(path: &Path, bytes: &[u8]) -> &'static str {
-        if bytes.starts_with(b"\x7fELF") {
+        if bytes.starts_with(ELF_MAGIC) {
             return "elf";
         }
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();

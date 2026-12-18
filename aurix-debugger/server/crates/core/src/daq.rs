@@ -171,12 +171,27 @@ pub struct PointCfg {
     /// Record every write with the miniMCDS data trace instead of reading the point. Points that
     /// cannot be traced (see [`Point::trace_reason`]) are read at their period.
     pub trace: bool,
+    /// The address comes from the symbols, so it is the variable's in this program only: the point
+    /// waits after the flash was programmed ([`Registry::hold_symbolic`]) until its creator has
+    /// looked it up again ([`Registry::move_points`]).
+    pub symbolic: bool,
 }
 
 impl PointCfg {
     /// A point read every tick, with no change filter.
     pub fn new(addr: u32, len: u32, space: Space, interval_us: u32) -> PointCfg {
-        PointCfg { addr, len, space, interval_us, mode: SampleMode::EveryTick, cmp_mask: None, resend_after_us: 0, probe_only: false, trace: false }
+        PointCfg { addr, len, space, interval_us, mode: SampleMode::EveryTick, cmp_mask: None, resend_after_us: 0, probe_only: false, trace: false, symbolic: false }
+    }
+
+    /// Whether the registry takes the point.
+    pub fn check(&self) -> Result<()> {
+        if self.len == 0 || self.len > MAX_POINT_LEN {
+            return Err(Error::Usage(format!("DAQ point length {} must be 1..={MAX_POINT_LEN}", self.len)));
+        }
+        if self.cmp_mask.as_ref().is_some_and(|m| m.len() != self.len as usize) {
+            return Err(Error::Usage("DAQ comparison mask must be as long as the point".into()));
+        }
+        Ok(())
     }
 }
 
@@ -200,7 +215,7 @@ impl ProbeSlot {
 #[derive(Clone, Debug)]
 pub struct Point {
     pub id: PointId,
-    /// Resolved once when the point is added; never looked up again.
+    /// Resolved by the creator, which moves the point when the symbols change.
     pub addr: u32,
     pub len: u32,
     pub space: Space,
@@ -237,6 +252,8 @@ pub struct Point {
     pub trace: bool,
     /// Why a point asked to be traced is read instead.
     pub trace_reason: Option<String>,
+    /// See [`PointCfg::symbolic`].
+    pub symbolic: bool,
 }
 
 impl Point {
@@ -291,6 +308,15 @@ impl Point {
         self.source = if self.probe_only { Source::Refused } else { Source::Polled };
         self.next_due = self.next_due.min(now);
     }
+
+    /// Forgets everything about the place the point was at.
+    fn leave_place(&mut self, now: Instant) {
+        self.leave_probe(now);
+        self.trace_reason = None;
+        self.fails = 0;
+        self.last_tick = None;
+        self.rebase();
+    }
 }
 
 /// One sampled value: the point and its raw bytes.
@@ -315,6 +341,9 @@ pub enum DaqMsg {
     TraceLost { t_us: u64, messages: u64, laps: u64 },
     /// A point's source changed (traced / read), with the reason when a trace was refused.
     SourceChanged { point: PointId, source: Source, reason: Option<String> },
+    /// [`Registry::move_points`] number `gen` (or a later one): values before this message are of
+    /// the points' old places, values after it of the new ones. It is never lost.
+    Moved { gen: u64 },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -351,6 +380,8 @@ pub struct Session {
     state: DaqState,
     tx: SyncSender<DaqMsg>,
     closing: bool,
+    /// A [`DaqMsg::Moved`] the consumer has had no room for yet. Nothing overtakes it.
+    moved: Option<u64>,
 }
 
 impl Session {
@@ -362,8 +393,23 @@ impl Session {
         self.points.iter_mut().find(|x| x.id == p).ok_or_else(|| Error::Usage(format!("no DAQ point {p}")))
     }
 
+    /// Queues the message that the points moved. False while there is no room for it.
+    fn report_move(&mut self) -> bool {
+        let Some(gen) = self.moved else { return true };
+        match self.tx.try_send(DaqMsg::Moved { gen }) {
+            Ok(()) => self.moved = None,
+            Err(TrySendError::Full(_)) => {}
+            Err(TrySendError::Disconnected(_)) => self.closing = true,
+        }
+        self.moved.is_none()
+    }
+
     /// Queues a message, counting it as dropped when the consumer is behind.
     fn send(&mut self, msg: DaqMsg) {
+        if !self.report_move() {
+            self.dropped += 1;
+            return;
+        }
         match self.tx.try_send(msg) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => self.dropped += 1,
@@ -384,6 +430,7 @@ impl Session {
     /// Reports the overrun that accumulated, then the samples of this tick.
     fn deliver(&mut self, values: Vec<Sample>, at: Instant) {
         let t_us = self.t_us(at);
+        self.report_move();
         if self.dropped > 0 {
             let d = std::mem::take(&mut self.dropped);
             match self.tx.try_send(DaqMsg::Overrun { dropped: d, t_us }) {
@@ -503,6 +550,7 @@ impl Registry {
             state: DaqState::Running,
             tx,
             closing: false,
+            moved: None,
         });
         Ok((id, rx))
     }
@@ -540,14 +588,7 @@ impl Registry {
         }
         let mut out = Vec::with_capacity(pts.len());
         for cfg in pts {
-            if cfg.len == 0 || cfg.len > MAX_POINT_LEN {
-                return Err(Error::Usage(format!("DAQ point length {} must be 1..={MAX_POINT_LEN}", cfg.len)));
-            }
-            if let Some(m) = &cfg.cmp_mask {
-                if m.len() != cfg.len as usize {
-                    return Err(Error::Usage("DAQ comparison mask must be as long as the point".into()));
-                }
-            }
+            cfg.check()?;
             let interval_us = quantize(cfg.interval_us);
             s.next_point += 1;
             let pid = s.next_point;
@@ -576,6 +617,7 @@ impl Registry {
                 probe: None,
                 trace: cfg.trace && !cfg.probe_only,
                 trace_reason: None,
+                symbolic: cfg.symbolic,
             });
             out.push((pid, interval_us));
         }
@@ -593,6 +635,49 @@ impl Registry {
         self.probe.demoted.retain(|(s, p)| *s != id || !pts.contains(p));
         self.probe_dirty(Instant::now());
         self.trace_dirty(Instant::now());
+        self.reseat();
+        Ok(())
+    }
+
+    /// The flash was programmed: the variables may be elsewhere now. Their points are not sampled
+    /// until [`Self::move_points`], so that no value of another variable is delivered as theirs.
+    pub fn hold_symbolic(&mut self, now: Instant) {
+        for p in self.sessions.iter_mut().flat_map(|s| &mut s.points).filter(|p| p.symbolic) {
+            p.leave_place(now);
+            p.muted = true;
+        }
+        self.probe_dirty(now);
+        self.trace_dirty(now);
+        self.reseat();
+    }
+
+    /// Moves points to where their variables are in the program now; `None`: nowhere, the point
+    /// stays but is not sampled. They keep their ID, period and mode. `gen` comes back in
+    /// [`DaqMsg::Moved`], between the last value from the old places and the first from the new.
+    pub fn move_points(&mut self, id: SessionId, gen: u64, places: &[(PointId, Option<PointCfg>)], now: Instant) -> Result<()> {
+        for cfg in places.iter().filter_map(|(_, c)| c.as_ref()) {
+            cfg.check()?;
+        }
+        let s = self.session_mut(id)?;
+        let epoch = s.epoch;
+        for (pid, cfg) in places {
+            let Ok(p) = s.point_mut(*pid) else { continue };
+            p.leave_place(now);
+            p.muted = cfg.is_none();
+            if let Some(c) = cfg {
+                (p.addr, p.len, p.space, p.cmp_mask) = (c.addr, c.len, c.space, c.cmp_mask.clone());
+                p.next_due = phase(epoch, now, p.interval_us());
+            }
+        }
+        s.moved = Some(gen);
+        s.report_move();
+        self.probe.demoted.retain(|(s, p)| *s != id || !places.iter().any(|(x, _)| x == p));
+        if self.trace.owner == Some(id) {
+            // Set up anew even for the same range: what was recorded is of the old places.
+            self.trace.range = None;
+        }
+        self.probe_dirty(now);
+        self.trace_dirty(now);
         self.reseat();
         Ok(())
     }
@@ -1381,6 +1466,7 @@ mod tests {
             probe: None,
             trace: false,
             trace_reason: None,
+            symbolic: false,
         }
     }
 

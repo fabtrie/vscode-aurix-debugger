@@ -489,6 +489,122 @@ fn variables(http: &Http, vs: &mut Tcf) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Adds a load segment to an ELF file of [`dwarf_elf`]: the code that gets programmed.
+fn with_code(mut elf: Vec<u8>, addr: u32, code: &[u8]) -> Vec<u8> {
+    let off = elf.len() as u32;
+    let len = code.len() as u32;
+    elf.extend(code);
+    let phoff = elf.len() as u32;
+    for w in [1, off, addr, addr, len, len, 5, 4] {
+        elf.extend(u32::to_le_bytes(w));
+    }
+    elf[28..32].copy_from_slice(&phoff.to_le_bytes());
+    elf[44..46].copy_from_slice(&1u16.to_le_bytes());
+    elf
+}
+
+/// A running measurement and the task profiler read their variables where the flashed program has
+/// them: not where a build has put them since, and never at the old place once it is flashed.
+fn measurements_follow_the_flashed_program(http: &Http, vs: &mut Tcf, h: &ServerHandle) {
+    let dir = std::env::temp_dir().join(format!("aurix-daq-follow-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let elf = dir.join("app.elf");
+    let build = |n: u8, vars: &[(&str, u32, bool)]| std::fs::write(&elf, with_code(dwarf_elf(vars), 0x8010_0000, &vec![n; 32 + n as usize])).unwrap();
+    let store = |addr: u32, data: &str| http.ok("PUT", "/api/v1/memory", Some(json!({ "address": addr, "data": data })));
+    let flash = || http.ok("POST", "/api/v1/tcl", Some(json!({ "command": format!("reset init; flash write_images erase {}", jim::quote(&tcl_path(elf.clone()))) })));
+    store(0x7000_0500, "11000000");
+    store(0x7000_0504, "33000000");
+    store(0x7000_0540, "22000000");
+    store(0x7000_0548, "44000000");
+
+    build(1, &[("g_speed", 0x7000_0500, false), ("g_gone", 0x7000_0504, false), ("g_task", 0x7000_0550, false)]);
+    http.ok("POST", "/api/v1/symbols", Some(json!({ "files": [tcl_path(elf.clone())] })));
+    let ort = dir.join("app.ort");
+    std::fs::write(&ort, "IMPLEMENTATION X { OS { CTYPE \"int\" RUNNINGTASK[], \"Task\"; }, \"OS\"; };\nOS o { RUNNINGTASK[0] = \"g_task\"; };\n").unwrap();
+    let r = vs.command("AurixOS", "load", &[json!(tcl_path(ort)), Value::Null]);
+    assert_eq!(r[0], "", "{r:?}");
+    let r = vs.command("AurixOS", "startProfile", &[json!(10_000)]);
+    assert_eq!(r[0], "", "{r:?}");
+    // The profiler's point, while it is sampled.
+    let profiled = || {
+        let pts = h.call(|cx| cx.with(|c| c.daq.sessions().flat_map(|s| s.points.iter().map(|p| (p.addr, p.muted))).collect::<Vec<_>>())).unwrap();
+        pts.into_iter().find(|p| p.0 & 0xFFFF_FF00 == 0x7000_0500 && p.0 >= 0x7000_0550).filter(|p| !p.1).map(|p| p.0)
+    };
+    assert_eq!(profiled(), Some(0x7000_0550));
+
+    let mut ws = Ws::connect(http.0, &[]).unwrap();
+    ws.send(json!({ "op": "subscribe", "id": 1, "points": [
+        { "expression": "g_speed", "rate_hz": 100, "name": "speed" },
+        { "expression": "g_gone", "rate_hz": 100 },
+        { "address": "0x70000500", "size": 4, "rate_hz": 100, "name": "raw" },
+    ] }));
+    let cfg = ws.recv().expect("config frame");
+    let ids: Vec<u64> = cfg["points"].as_array().unwrap().iter().map(|p| p["id"].as_u64().unwrap()).collect();
+    ws.send(json!({ "op": "set_rate", "id": 2, "point": ids[0], "interval_us": 5000 }));
+    assert_eq!(ws.collect("changed", 1)[0]["interval_us"], 5000);
+    // The values of a point in the next `n` sample frames; a `points` frame must not be among them.
+    let values = |ws: &mut Ws, id: u64, n: usize| -> Vec<Value> {
+        let mut out = Vec::new();
+        for _ in 0..n {
+            let f = loop {
+                let f = ws.recv().expect("a frame");
+                assert_ne!(f["type"], "points", "{f}");
+                if f["type"] == "samples" {
+                    break f;
+                }
+            };
+            let at = f["points"].as_array().unwrap().iter().position(|p| *p == id);
+            out.extend(at.map(|i| f["values"][i].clone()));
+        }
+        out
+    };
+    let all = |v: Vec<Value>, want: Value| assert!(!v.is_empty() && v.iter().all(|x| *x == want), "{v:?}, not {want}");
+    all(values(&mut ws, ids[0], 10), json!(0x11));
+
+    // A build alone changes nothing.
+    build(2, &[("g_speed", 0x7000_0540, false), ("g_task", 0x7000_0560, false)]);
+    all(values(&mut ws, ids[0], 40), json!(0x11));
+
+    // Flashed: told once, with the same ID and rate, between the old and the new values.
+    flash();
+    assert_eq!(profiled(), Some(0x7000_0560), "the profiler moved with the flash command");
+    let told = loop {
+        let f = ws.recv().expect("a frame");
+        if f["type"] == "points" {
+            break f;
+        }
+        if let Some(i) = f["points"].as_array().filter(|_| f["type"] == "samples").and_then(|p| p.iter().position(|p| *p == ids[0])) {
+            assert_eq!(f["values"][i], 0x11, "a value of the new program before the client is told: {f}");
+        }
+    };
+    let pts = told["points"].as_array().unwrap();
+    assert_eq!(pts.len(), 2, "the point given by address is not affected: {told}");
+    assert_eq!((pts[0]["id"].as_u64(), pts[0]["name"].as_str(), pts[0]["address"].as_u64(), pts[0]["interval_us"].as_u64()), (Some(ids[0]), Some("speed"), Some(0x7000_0540), Some(5000)), "{told}");
+    assert!(pts[1]["id"] == ids[1] && pts[1]["error"].as_str().unwrap().contains("g_gone"), "{told}");
+    all(values(&mut ws, ids[0], 20), json!(0x22));
+    assert!(values(&mut ws, ids[1], 40).is_empty(), "a variable that is gone has no values");
+    all(values(&mut ws, ids[2], 20), json!("11000000"));
+
+    // The next program has it again; what did not move is not reported.
+    build(3, &[("g_speed", 0x7000_0540, false), ("g_gone", 0x7000_0548, false)]);
+    flash();
+    let told = ws.collect("points", 1);
+    let pts = told[0]["points"].as_array().unwrap();
+    assert_eq!((pts.len(), pts[0]["id"].as_u64(), pts[0]["address"].as_u64()), (1, Some(ids[1]), Some(0x7000_0548)), "{told:?}");
+    all(values(&mut ws, ids[1], 40), json!(0x44));
+    all(values(&mut ws, ids[0], 20), json!(0x22));
+    // This one has no task variable any more.
+    assert_eq!(profiled(), None);
+
+    // The same program again: the points only waited.
+    flash();
+    all(values(&mut ws, ids[0], 40), json!(0x22));
+    let r = vs.command("AurixOS", "stopProfile", &[]);
+    assert_eq!(r[0], "", "{r:?}");
+    drop(ws);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The launch steps: what a VS Code launch configuration does, for any client.
 /// The miniMCDS trace over REST, TCF and the DAQ stream (the simulator records the debugger's
 /// own stores into the traced range).
@@ -2229,6 +2345,7 @@ fn rest_mcp_and_tcf_share_one_session() {
     reverse(&http, &mut vs, &c0);
     launch_steps(&http);
     orti_load_does_not_block(&http, &mut vs, &c0);
+    measurements_follow_the_flashed_program(&http, &mut vs, &h);
 
     // Web pages of other sites must not drive the debugger.
     let (status, _) = http.request("POST", &format!("/api/v1/targets/{CPU0}/halt"), None, &[("Origin", "http://evil.example")]);

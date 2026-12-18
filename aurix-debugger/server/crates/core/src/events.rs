@@ -1,8 +1,10 @@
 //! Events broadcast from the core thread to frontends.
 
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
+use crate::image::FlashedFile;
 use crate::target::DebugReason;
 
 #[derive(Clone, Debug)]
@@ -29,11 +31,26 @@ pub enum Event {
     /// Reverse debugging wrote an earlier state back into the halted `target` (registers and
     /// memory changed; the core stands at `pc`).
     Restored { target: usize, name: String, pc: Option<u32> },
+    /// The files were programmed into the flash: what is known of the program on the chip (its
+    /// symbols) is to be replaced.
+    Flashed { files: Arc<Vec<FlashedFile>> },
     Log { text: String },
     /// Carries no news: a frontend sends it through the event stream to learn when everything
     /// emitted before it has been processed (see `tcf::Shared::flush_events`).
     Marker(u64),
     Shutdown,
+}
+
+static FLASHED: AtomicU64 = AtomicU64::new(0);
+
+/// The number of [`Event::Flashed`] so far: shows whether a command has programmed the flash.
+pub fn flashed_count() -> u64 {
+    FLASHED.load(Ordering::SeqCst)
+}
+
+pub fn emit_flashed(files: Vec<FlashedFile>) {
+    emit(Event::Flashed { files: Arc::new(files) });
+    FLASHED.fetch_add(1, Ordering::SeqCst);
 }
 
 static SUBSCRIBERS: Mutex<Vec<Sender<Event>>> = Mutex::new(Vec::new());

@@ -32,6 +32,10 @@ class DaqPoint:
     ``interval_us`` is the period actually granted (the request is rounded up to the server's
     1 ms grid); ``error`` is set when the point could not be resolved, in which case it is not
     sampled while the other points still are.
+
+    When another program is flashed, the server looks the points given by name up again and
+    :attr:`DaqStream.points` gets their new state, with the same ``id``. A variable the new program
+    does not have has an ``error`` and delivers nothing until a program has it again.
     """
 
     __slots__ = ("id", "name", "expression", "target", "address", "size", "bits", "type_name",
@@ -254,6 +258,14 @@ class DaqStream:
             return None
         if kind == "state":
             self.state = m.get("state", self.state)
+            return None
+        if kind == "points":
+            # The symbols changed (a flashed program): these points are elsewhere now, or gone.
+            new = {p.id: p for p in map(DaqPoint, m.get("points", []))}
+            self.points = [new.get(p.id, p) if p.id is not None else p for p in self.points]
+            for p in new.values():
+                if p.error:
+                    self.latest.pop(p.name, None)
             return None
         if kind == "point_error":
             self.point_errors.append((m.get("point"), m.get("message", ""), m.get("muted", False)))

@@ -9,10 +9,10 @@ use crate::adapter;
 use crate::cfgs;
 use crate::ctx::{Cx, Mode, Ocmts, Shared, Tap};
 use crate::error::Error;
-use crate::events::{emit, Event};
+use crate::events::{emit, emit_flashed, Event};
 use crate::flash::{self, FlashBank};
 use crate::gtm_mcs::DEFAULT_RAM_SIZE;
-use crate::image::{Image, ImageFile};
+use crate::image::{FlashedFile, Image, ImageFile};
 use crate::ops;
 use crate::target::{BpKind, Core, TargetEntry, TargetState, WatchAccess};
 use crate::util::{parse_bool, parse_u32, parse_u64};
@@ -333,6 +333,12 @@ fn flash_by_download(cx: &Cx, files: &[ImageFile]) -> Result<bool, String> {
         let Some(dl) = ad.flash_download() else { return Ok(false) };
         dl.download(files).map(|()| true).map_err(e2s)
     })
+}
+
+/// The files are in the flash: from here on nothing is sampled by the old program's symbols.
+fn programmed(cx: &Cx, files: Vec<FlashedFile>) {
+    cx.with(|c| c.daq.hold_symbolic(std::time::Instant::now()));
+    emit_flashed(files);
 }
 
 fn require_init(cx: &Cx, name: &str) -> Result<(), String> {
@@ -958,13 +964,17 @@ fn cmd_flash(cx: &Cx, a: &[&str]) -> CmdResult {
             // A probe that programs from its own download list takes the file as
             // it is; the DMU path below only applies when we drive the controller.
             let file = image_file(&args, "flash write_image [erase] [incremental] [unlock] <file> [offset [type]]")?;
+            let read = file.read();
             if flash_by_download(cx, std::slice::from_ref(&file))? {
+                programmed(cx, read.into_iter().map(|(_, f)| f).collect());
                 return Ok(format!("downloaded {}", file.path));
             }
+            let (img, flashed) = read?;
             // Folded here already (write_image_with does it too), so that the byte count below
             // counts data at both PFLASH addresses once.
-            let img = flash::fold_non_cached_cx(cx, &file.load()?).map_err(e2s)?;
+            let img = flash::fold_non_cached_cx(cx, &img).map_err(e2s)?;
             let stats = flash::write_image_with(cx, &img, erase, incremental, unlock).map_err(e2s)?;
+            programmed(cx, vec![flashed]);
             Ok(format!("wrote {} bytes from file {}: {stats}", img.size() - stats.ucb_skipped - stats.unbanked_skipped, file.path))
         }
         Some("write_images") => {
@@ -1002,20 +1012,26 @@ fn cmd_flash(cx: &Cx, a: &[&str]) -> CmdResult {
             let names = || files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>().join(", ");
             // As in write_image: hand the whole list over, already merged by
             // winIDEA's own loader rather than by us.
+            let read: Vec<_> = files.iter().map(ImageFile::read).collect();
             if flash_by_download(cx, &files)? {
+                programmed(cx, read.into_iter().flatten().map(|(_, f)| f).collect());
                 return Ok(format!("downloaded {}", names()));
             }
             let mut img = Image::default();
-            for file in &files {
+            let mut flashed = Vec::new();
+            for (file, read) in files.iter().zip(read) {
+                let (part, f) = read?;
+                flashed.push(f);
                 // Non-cached PFLASH data goes to its cached address first, so a later file wins
                 // over an earlier one at either address, as for any other overlap.
-                let (merged, changed) = img.overlay(&flash::fold_non_cached_cx(cx, &file.load()?).map_err(e2s)?);
+                let (merged, changed) = img.overlay(&flash::fold_non_cached_cx(cx, &part).map_err(e2s)?);
                 if changed > 0 {
                     crate::log_warn!("flash write_images: {} replaces {changed} bytes of earlier files", file.path);
                 }
                 img = merged;
             }
             let stats = flash::write_image_with(cx, &img, erase, incremental, unlock).map_err(e2s)?;
+            programmed(cx, flashed);
             let mut out = format!("wrote {} bytes from {} files: {stats}", img.size() - stats.ucb_skipped - stats.unbanked_skipped, files.len());
             if verify {
                 // An incremental write has already compared all unchanged sectors with the image
@@ -1077,7 +1093,7 @@ fn cmd_program(cx: &Cx, a: &[&str]) -> CmdResult {
             ops::init(cx).map_err(|e| format!("** OpenOCD init failed **: {e}"))?;
         }
         let file = ImageFile { offset: offset.unwrap_or(0), ..ImageFile::new(file) };
-        let img = file.load()?;
+        let (img, flashed) = file.read()?;
         ops::reset(cx, "init").map_err(|e| format!("** Unable to reset target **: {e}"))?;
         let mut needs_flash = true;
         if preverify {
@@ -1098,6 +1114,10 @@ fn cmd_program(cx: &Cx, a: &[&str]) -> CmdResult {
                     .map_err(|e| format!("** Programming Failed **: {e}"))?;
                 out.push(format!("** Programming Finished **: {stats}"));
             }
+        }
+        // Also when it was there already: the program on the chip is the file's.
+        programmed(cx, vec![flashed]);
+        if needs_flash {
             // Verification is ours on either backend: it reads the image back
             // through ordinary memory, so both report the same thing.
             if verify {

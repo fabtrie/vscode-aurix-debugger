@@ -228,6 +228,7 @@ Registers that change when read (e.g. `TRNG_DATA32`) are not read automatically.
 ### Flashing and reset
 
 - With `enableFlashing`, `flashFiles` are programmed when the session starts.
+- You can build while a session is open. The symbols stay those of the program on the chip: `symbolFiles` are read when a session starts and when the flash is programmed, not in between.
 - Only sectors that differ are erased and programmed, through a loader in cpu0's RAM: a full 6 MB image takes well under half a minute.
 - **Flash Target** (toolbar) programs them again, e.g. after a rebuild.
 - After flashing and with **Reset**, the target is reset with `resetType` and runs, or halts at the reset vector with `resetSuspend: true`.

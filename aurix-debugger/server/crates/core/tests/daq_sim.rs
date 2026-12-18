@@ -670,3 +670,60 @@ fn the_sampler_still_runs_when_the_run_state_poll_is_off() {
     assert_eq!(take_execs(&s), 1, "the sampler ran its own batch");
     assert_eq!(samples(&rx), vec![(1, 0x0f0f_0f0f)]);
 }
+
+/// After flashing, a variable's point waits until it was looked up again, and no value from its
+/// old place follows the message that it moved - also when the consumer had no room for it.
+#[test]
+fn moved_points_are_sampled_at_their_new_place_only() {
+    let s = server();
+    let t0 = Instant::now();
+    let ms = Duration::from_millis;
+    // The smallest queue, so it is full before the flash.
+    let (id, rx) = open(&s, 16, t0);
+    set_mem(&s, A, 0xAAAA);
+    set_mem(&s, B, 0xBBBB);
+    let named = PointCfg { symbolic: true, ..PointCfg::new(A, 4, Space::Host, 1000) };
+    let raw = PointCfg::new(A, 4, Space::Host, 1000);
+    let pts = add(&s, id, &[named.clone(), raw], t0);
+    let (p, r) = (pts[0].0, pts[1].0);
+    run_until(&s, t0, ms(40));
+
+    // Flashed: only the point given by address goes on.
+    s.cx().with(|c| c.daq.hold_symbolic(t0 + ms(40)));
+    assert_eq!(samples(&rx).len(), 32, "a full queue of both points");
+    run_until(&s, t0, ms(50));
+    let held = samples(&rx);
+    assert!(!held.is_empty() && held.iter().all(|x| *x == (r, 0xAAAA)), "{held:x?}");
+    run_until(&s, t0, ms(90));
+
+    // Moved twice while the queue is full: one message, then values of the last place.
+    for (gen, addr) in [(1, B + 0x40), (2, B)] {
+        let to = PointCfg { addr, ..named.clone() };
+        s.cx().with(|c| c.daq.move_points(id, gen, &[(p, Some(to))], t0 + ms(90)).unwrap());
+    }
+    run_until(&s, t0, ms(95));
+    let mut got = drain(&rx);
+    assert!(!got.iter().any(|m| matches!(m, DaqMsg::Moved { .. })), "no room for it yet");
+    run_until(&s, t0, ms(105));
+    got.extend(drain(&rx));
+    let at = got.iter().position(|m| matches!(m, DaqMsg::Moved { gen: 2 })).expect("the move is reported");
+    let values = |msgs: &[DaqMsg]| -> Vec<u32> {
+        let of = |m: &DaqMsg| match m {
+            DaqMsg::Samples { values, .. } => values.iter().filter(|v| v.0 == p).map(|v| u32::from_le_bytes(v.1[..4].try_into().unwrap())).collect(),
+            _ => Vec::new(),
+        };
+        msgs.iter().flat_map(of).collect()
+    };
+    assert!(values(&got[..at]).is_empty());
+    let after = values(&got[at..]);
+    assert!(!after.is_empty() && after.iter().all(|v| *v == 0xBBBB), "{after:x?}");
+    assert_eq!(got.iter().filter(|m| matches!(m, DaqMsg::Moved { .. })).count(), 1);
+
+    // Nowhere in the new program: the point stays, without values, and can come back.
+    s.cx().with(|c| c.daq.move_points(id, 3, &[(p, None)], t0 + ms(105)).unwrap());
+    run_until(&s, t0, ms(112));
+    assert!(samples(&rx).iter().all(|v| v.0 == r));
+    s.cx().with(|c| c.daq.move_points(id, 4, &[(p, Some(named))], t0 + ms(112)).unwrap());
+    run_until(&s, t0, ms(118));
+    assert!(samples(&rx).contains(&(p, 0xAAAA)));
+}

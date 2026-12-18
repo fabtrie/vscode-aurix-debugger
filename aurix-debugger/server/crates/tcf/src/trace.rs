@@ -13,13 +13,13 @@
 //! `RUNNINGISR2` of the core, with the data trace; see [`crate::trace_calls`]).
 //! Data trace: exactly one range, every write into it.
 
-use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
 
 use aurix_core::mcds_cmd;
 use aurix_core::mcds_trace::{self as mt, Owner, Recording};
+use aurix_core::{log_info, log_warn};
 use mcds::{AddrRange, Kind, Stop, Step, Timestamps, TraceConfig};
 
 use crate::symstore::SymbolSet;
@@ -136,6 +136,7 @@ pub fn auto_cmd(sh: &Shared, v: &Value) -> Result<Value, String> {
     match v.get("Config") {
         None => {}
         Some(Value::Null) => {
+            *sh.auto_request.lock().unwrap() = None;
             sh.handle
                 .call(|cx| {
                     cx.with(|c| {
@@ -145,10 +146,12 @@ pub fn auto_cmd(sh: &Shared, v: &Value) -> Result<Value, String> {
                 })
                 .ok_or("the debug server stopped")?;
         }
-        Some(cfg) => {
-            let cfg = parse_config(sh, cfg)?;
+        Some(asked) => {
+            let cfg = parse_config(sh, asked)?;
             cfg.plan()?;
-            sh.handle.call(move |cx| cx.with(|c| mt::set_auto(c, Some(cfg)))).ok_or("the debug server stopped")?.map_err(|e| e.to_string())?;
+            let set = cfg.clone();
+            sh.handle.call(move |cx| cx.with(|c| mt::set_auto(c, Some(set)))).ok_or("the debug server stopped")?.map_err(|e| e.to_string())?;
+            *sh.auto_request.lock().unwrap() = Some((asked.clone(), cfg));
         }
     }
     if let Some(s) = steps {
@@ -156,6 +159,33 @@ pub fn auto_cmd(sh: &Shared, v: &Value) -> Result<Value, String> {
     }
     let (auto, steps) = sh.handle.call(|cx| cx.with(|c| (c.mcds.auto.as_ref().map(mcds_cmd::config_json), c.mcds.auto_steps))).ok_or("the debug server stopped")?;
     Ok(json!({"Auto": auto, "Steps": steps}))
+}
+
+/// Another program was flashed (or its symbols loaded): the automatic trace is set up again for
+/// it. Its function can be elsewhere, or gone: then it is switched off. One set by a Tcl command
+/// has addresses only and stays.
+pub(crate) fn follow(sh: &Shared) {
+    let Some((asked, old)) = sh.auto_request.lock().unwrap().take() else { return };
+    let ours = sh.handle.call(move |cx| {
+        cx.with(|c| {
+            if c.mcds.auto.as_ref() != Some(&old) {
+                return None;
+            }
+            let steps = c.mcds.auto_steps;
+            c.mcds.auto = None;
+            c.mcds.auto_steps = false;
+            // Armed by it already: what it records is of the old range.
+            if c.mcds.armed.as_ref().is_some_and(|a| a.owner == Owner::Snapshot && a.cfg == old) {
+                let _ = mt::release(c, Owner::Snapshot);
+            }
+            Some(steps)
+        })
+    });
+    let Some(Some(steps)) = ours else { return };
+    match auto_cmd(sh, &json!({ "Config": asked, "Steps": steps })) {
+        Ok(_) => log_info!("trace: the automatic trace is set up again for the new program"),
+        Err(e) => log_warn!("trace: the automatic trace is off, it cannot be set up for the new program: {e}"),
+    }
 }
 
 pub fn status_cmd(sh: &Shared) -> Result<Value, String> {
@@ -193,32 +223,14 @@ pub fn stop_cmd(sh: &Shared) -> Result<Value, String> {
 /// The code of the ELF files of a symbol set: load segments by address.
 #[derive(Default)]
 pub(crate) struct Image {
-    pub segs: Vec<(u32, Vec<u8>)>,
+    pub segs: Vec<(u32, Arc<[u8]>)>,
 }
 
 impl Image {
-    pub fn load(set: &SymbolSet) -> Image {
-        let mut segs = Vec::new();
-        for (_, s) in &set.elfs {
-            if let Ok(data) = std::fs::read(Path::new(&s.path)) {
-                segs.extend(elf_segments(&data));
-            }
-        }
-        Image { segs }
-    }
-
-    /// The image of `set`, read once per symbol set and kept in [`Shared::code_image`]: reading a
-    /// large ELF takes tens of milliseconds, too much for every decoded step.
-    pub fn of(sh: &crate::Shared, set: &std::sync::Arc<SymbolSet>) -> std::sync::Arc<Image> {
-        let mut cache = sh.code_image.lock().unwrap();
-        if let Some((s, img)) = cache.as_ref() {
-            if std::sync::Arc::ptr_eq(s, set) {
-                return img.clone();
-            }
-        }
-        let img = std::sync::Arc::new(Image::load(set));
-        *cache = Some((set.clone(), img.clone()));
-        img
+    /// The code of the files as they were read: that of the program on the chip.
+    pub fn of(set: &SymbolSet) -> Image {
+        let elfs = set.elfs.iter().filter_map(|(_, s)| s.elf.as_ref());
+        Image { segs: elfs.flat_map(|e| e.segments.iter().map(|s| (s.vaddr, s.data.clone()))).collect() }
     }
 
     pub fn read(&self, a: u32, n: usize) -> Option<Vec<u8>> {
@@ -227,28 +239,6 @@ impl Image {
             d[o..(o + n).min(d.len())].to_vec()
         })
     }
-}
-
-/// PT_LOAD segments of a 32-bit little-endian ELF (virtual address, file bytes).
-fn elf_segments(d: &[u8]) -> Vec<(u32, Vec<u8>)> {
-    let u16_at = |o: usize| d.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
-    let u32_at = |o: usize| d.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-    if d.get(0..4) != Some(b"\x7fELF") || d.get(4) != Some(&1) || d.get(5) != Some(&1) {
-        return Vec::new();
-    }
-    let (Some(phoff), Some(phentsize), Some(phnum)) = (u32_at(0x1C), u16_at(0x2A), u16_at(0x2C)) else { return Vec::new() };
-    let mut out = Vec::new();
-    for i in 0..phnum as usize {
-        let p = phoff as usize + i * phentsize as usize;
-        let (Some(ty), Some(off), Some(vaddr), Some(filesz)) = (u32_at(p), u32_at(p + 4), u32_at(p + 8), u32_at(p + 16)) else { continue };
-        if ty != 1 || filesz == 0 {
-            continue;
-        }
-        if let Some(bytes) = d.get(off as usize..off as usize + filesz as usize) {
-            out.push((vaddr, bytes.to_vec()));
-        }
-    }
-    out
 }
 
 fn gap_name(r: mcds::GapReason) -> &'static str {
@@ -403,24 +393,23 @@ pub fn read_cmd(sh: &Shared, v: &Value) -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
+    /// The code of a loaded file is the one it was read with, not what a build wrote to it since.
     #[test]
-    fn elf_segments_of_a_tiny_elf() {
-        // 32-bit LE ELF header + one PT_LOAD at 0x80000000 with 4 bytes.
-        let mut d = vec![0u8; 0x60];
-        d[0..4].copy_from_slice(b"\x7fELF");
-        d[4] = 1;
-        d[5] = 1;
-        d[0x1C..0x20].copy_from_slice(&0x34u32.to_le_bytes());
-        d[0x2A..0x2C].copy_from_slice(&32u16.to_le_bytes());
-        d[0x2C..0x2E].copy_from_slice(&1u16.to_le_bytes());
-        let p = 0x34;
-        d[p..p + 4].copy_from_slice(&1u32.to_le_bytes());
-        d[p + 4..p + 8].copy_from_slice(&0x5Cu32.to_le_bytes());
-        d[p + 8..p + 12].copy_from_slice(&0x8000_0000u32.to_le_bytes());
-        d[p + 16..p + 20].copy_from_slice(&4u32.to_le_bytes());
-        d[0x5C..0x60].copy_from_slice(&[1, 2, 3, 4]);
-        assert_eq!(elf_segments(&d), vec![(0x8000_0000, vec![1, 2, 3, 4])]);
+    fn code_is_of_the_loaded_file() {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../symbols/testdata");
+        let path = std::env::temp_dir().join(format!("aurix-image-{}.elf", std::process::id()));
+        std::fs::copy(data.join("cpp_test_O0.elf"), &path).unwrap();
+        let mut store = crate::SymbolStore::default();
+        let set = store.assign("S0.D0.C0", std::slice::from_ref(&path)).unwrap();
+        std::fs::copy(data.join("cpp_test_O2.elf"), &path).unwrap();
+        let code = Image::of(&set).read(0x8000_0000, 0x4ac);
+        let _ = std::fs::remove_file(&path);
+        // The one segment at 0x80000000: 0x4ac bytes at offset 0x90.
+        let built = std::fs::read(data.join("cpp_test_O0.elf")).unwrap();
+        assert_eq!(code.unwrap(), built[0x90..0x90 + 0x4ac]);
     }
 }

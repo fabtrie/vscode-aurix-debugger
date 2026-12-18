@@ -1,5 +1,6 @@
 //! One TCF connection: command dispatch and replies.
 
+use std::collections::HashSet;
 use std::io::Write;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -20,7 +21,7 @@ use aurix_core::target::TargetState;
 use aurix_core::{log_debug, log_warn, ops};
 
 use crate::contexts::{chip_name, cores, find_core, owning_core, read_pc, reason_text, CoreInfo, CONTAINER};
-use crate::symstore::elf_id;
+use crate::symstore::{elf_id, file_key};
 use crate::queue::{self, Queue};
 use crate::wire::{self, Reader};
 use crate::{live, osaware, profile, trace, Shared, SERVICES};
@@ -98,7 +99,7 @@ pub fn run(shared: Arc<Shared>, id: u64, stream: TcpStream) {
     writer.send(&wire::event("Locator", "Hello", &[j(SERVICES)]));
     shared.channels.lock().unwrap().insert(id, writer.clone());
 
-    let ch = Arc::new(Channel { shared: shared.clone(), id, writer: writer.clone() });
+    let ch = Arc::new(Channel { shared: shared.clone(), id, writer: writer.clone(), named: Mutex::default() });
     // Read on a thread of its own, so a run command can drop the reads queued
     // before it (see `queue`); this thread runs the commands in order.
     let queue = Arc::new(Queue::default());
@@ -152,6 +153,9 @@ struct Channel {
     shared: Arc<Shared>,
     id: u64,
     writer: Writer,
+    /// The symbol files this client has named. A connection is a debug session: naming a file for
+    /// the first time is its start, again (for a core that appeared) is not.
+    named: Mutex<HashSet<PathBuf>>,
 }
 
 impl Channel {
@@ -182,7 +186,7 @@ impl Channel {
         };
         // Taken here: the order of the commands decides which file stays.
         let ticket = self.shared.orti_ticket();
-        let ch = Channel { shared: self.shared.clone(), id: self.id, writer: self.writer.clone() };
+        let ch = Channel { shared: self.shared.clone(), id: self.id, writer: self.writer.clone(), named: Mutex::default() };
         let tk = token.to_string();
         let started = thread::Builder::new().name("orti-load".into()).spawn(move || {
             let r = osaware::load(&ch.shared, ticket, &file, target.as_deref());
@@ -480,7 +484,8 @@ impl Channel {
                 if !files.is_empty() {
                     let ctx = owning_core(&ctx).unwrap_or(ctx);
                     let mut store = self.shared.symbols.lock().unwrap();
-                    store.assign(&ctx, &files).map_err(|e| err(ERR_OTHER, e))?;
+                    let first: Vec<PathBuf> = files.iter().filter(|f| self.named.lock().unwrap().insert(file_key(f))).cloned().collect();
+                    store.refresh(&first).and_then(|()| store.assign(&ctx, &files)).map_err(|e| err(ERR_OTHER, e))?;
                     // "LocalCores": the TriCore cores that run the file (`symbolFiles` `path@N`).
                     for m in map.as_array().into_iter().flatten() {
                         if let Some(f) = m.get("FileName").and_then(Value::as_str) {
@@ -489,8 +494,7 @@ impl Channel {
                         }
                     }
                     drop(store);
-                    self.shared.stacks.lock().unwrap().clear();
-                    self.shared.reresolve_breakpoints();
+                    self.shared.symbols_changed();
                 }
                 Ok(vec![String::new()])
             }
@@ -561,7 +565,7 @@ impl Channel {
 
             ("Tcl", "eval") => {
                 let cmd = a.string(0)?;
-                let (res, lines) = self.h().tcl_with_output(&cmd);
+                let (res, lines) = self.shared.after_flashing(|| self.h().tcl_with_output(&cmd));
                 let mut out = lines.join("\n");
                 match res {
                     Ok(r) => {

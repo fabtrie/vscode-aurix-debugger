@@ -81,6 +81,9 @@ pub struct Lane {
     pub reason: Option<String>,
 }
 
+/// The points looked up again, with their attribute (`None`: the variable is gone).
+type MovedLanes = Vec<(PointId, Option<Attribute>)>;
+
 #[derive(Default)]
 struct State {
     transitions: VecDeque<Transition>,
@@ -99,6 +102,9 @@ struct State {
     lanes: Vec<Lane>,
     /// Host time minus target time, smallest seen (µs).
     trace_offset_us: Option<i64>,
+    /// Per [`DaqMsg::Moved`] to come: how the lanes' values read from then on.
+    moves: VecDeque<(u64, MovedLanes)>,
+    moves_made: u64,
 }
 
 impl State {
@@ -243,6 +249,52 @@ pub fn parse_lanes(v: Option<&Value>) -> Result<Vec<(u32, String, LaneMode)>, St
     Ok(out)
 }
 
+/// The point of a lane, or why the variable cannot be one.
+fn lane_point(at: &Attribute, core: u32, period_us: u32, traced: bool) -> Result<daq::PointCfg, String> {
+    match at.plan {
+        orti::Plan::Direct { addr, size, .. } => Ok(daq::PointCfg {
+            // Read every period, deliver only the switches.
+            mode: SampleMode::OnChange,
+            trace: traced,
+            symbolic: true,
+            ..daq::PointCfg::new(addr, size, Space::Host, period_us)
+        }),
+        _ => Err(format!("{} of core {core} is not a single address, so it cannot be recorded", at.name)),
+    }
+}
+
+/// The symbols or the program changed: the running profile's lanes move to where the ORTI file,
+/// resolved again, has the OS variables now.
+pub fn follow(sh: &Shared) {
+    let Some(p) = sh.profile.lock().unwrap().clone() else { return };
+    let aw = sh.orti.lock().unwrap().clone();
+    let found = aw.ok_or_else(|| "no ORTI file loaded".to_string()).and_then(|aw| discover(&aw));
+    // Held over the move: a later one must not overtake it.
+    let mut s = p.state.lock().unwrap();
+    let (mut places, mut attrs) = (Vec::new(), Vec::new());
+    for l in &mut s.lanes {
+        let Some(pid) = l.point else { continue };
+        let at = match &found {
+            Ok(list) => match list.iter().find(|(core, attr, _)| *core == l.core && *attr == l.attr) {
+                Some((_, _, at)) => at.clone(),
+                None => Err(format!("the ORTI file has no {} for core {} any more", l.attr, l.core)),
+            },
+            Err(e) => Err(e.clone()),
+        };
+        // A point keeps whether it is traced, so this only says where it is.
+        let r = at.and_then(|at| Ok((lane_point(&at, l.core, l.period_us, false)?, at)));
+        l.source = if r.is_ok() { "host" } else { "off" };
+        l.reason = r.as_ref().err().cloned();
+        let (place, at) = r.ok().unzip();
+        places.push((pid, place));
+        attrs.push((pid, at));
+    }
+    s.moves_made += 1;
+    let (gen, id) = (s.moves_made, p.session);
+    s.moves.push_back((gen, attrs));
+    let _ = sh.handle.call(move |cx| cx.with(|c| c.daq.move_points(id, gen, &places, Instant::now())));
+}
+
 /// Starts profiling the lanes of the ORTI file's OS object.
 ///
 /// A lane whose variable is not a single address cannot be recorded and says so; the profile
@@ -275,27 +327,13 @@ pub fn start(sh: &Shared, period_us: u32, settings: &[(u32, String, LaneMode)]) 
         match (&a, mode) {
             (_, LaneMode::Off) => {}
             (Err(e), _) => lane.reason = Some(e.clone()),
-            (Ok(at), _) => match at.plan {
-                orti::Plan::Direct { addr, size, .. } => {
-                    cfgs.push((
-                        i,
-                        daq::PointCfg {
-                            addr,
-                            len: size,
-                            space: Space::Host,
-                            interval_us: lane_period,
-                            // Read every period, deliver only the switches.
-                            mode: SampleMode::OnChange,
-                            cmp_mask: None,
-                            resend_after_us: 0,
-                            probe_only: false,
-                            trace: traced,
-                        },
-                    ));
+            (Ok(at), _) => match lane_point(at, core, lane_period, traced) {
+                Ok(cfg) => {
+                    cfgs.push((i, cfg));
                     attrs.push((i as u32, at.clone()));
                     lane.source = "host";
                 }
-                _ => lane.reason = Some(format!("{attr} of core {core} is not a single address, so it cannot be recorded")),
+                Err(e) => lane.reason = Some(e),
             },
         }
         lanes.push(lane);
@@ -342,7 +380,7 @@ pub fn start(sh: &Shared, period_us: u32, settings: &[(u32, String, LaneMode)]) 
 /// Consumes the sample stream until the profile is dropped or the channel closes.
 fn collect(
     rx: Receiver<DaqMsg>,
-    points: Vec<(PointId, u32, u32, Attribute)>,
+    mut points: Vec<(PointId, u32, u32, Attribute)>,
     state: Arc<Mutex<State>>,
     stop: Arc<AtomicBool>,
     handle: aurix_core::ServerHandle,
@@ -389,6 +427,21 @@ fn collect(
             Ok(DaqMsg::PointError { err, muted, .. }) => {
                 let mut s = state.lock().unwrap();
                 s.error = Some(if muted { format!("{err} (stopped sampling this point)") } else { err });
+            }
+            Ok(DaqMsg::Moved { gen }) => {
+                let mut s = state.lock().unwrap();
+                while s.moves.front().is_some_and(|m| m.0 <= gen) {
+                    for (pid, at) in s.moves.pop_front().into_iter().flat_map(|m| m.1) {
+                        let Some(p) = points.iter_mut().find(|p| p.0 == pid) else { continue };
+                        // The task of the old program ended with it.
+                        if let Some(c) = s.current.get_mut(p.1 as usize) {
+                            *c = None;
+                        }
+                        if let Some(at) = at {
+                            p.3 = at;
+                        }
+                    }
+                }
             }
             Ok(DaqMsg::State { .. }) => {}
             Err(RecvTimeoutError::Timeout) => {}

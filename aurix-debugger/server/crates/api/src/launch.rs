@@ -433,6 +433,9 @@ fn load_symbols(api: &CoreApi, files: &[LaunchSymbolFile]) -> Result<String, Api
     }
     {
         let mut store = api.session.symbols.lock().unwrap();
+        for (_, paths) in &per_core {
+            store.refresh(paths).map_err(ApiError::failed)?;
+        }
         for (ctx, paths) in &per_core {
             store.assign(ctx, paths).map_err(ApiError::failed)?;
         }
@@ -440,8 +443,7 @@ fn load_symbols(api: &CoreApi, files: &[LaunchSymbolFile]) -> Result<String, Api
             store.set_run_cores(&p, run);
         }
     }
-    api.session.stacks.lock().unwrap().clear();
-    api.session.reresolve_breakpoints();
+    api.session.symbols_changed();
     Ok(lines.join("\n"))
 }
 

@@ -6,7 +6,7 @@
 //! [`Symbols::local_type`] and [`Symbols::local_name`] treat them alike, so frontends need not know
 //! where a local came from.
 
-use gimli::{AttributeValue, Operation};
+use gimli::{AttributeValue, Operation, Reader};
 
 use crate::types::{attr_int, TypeId};
 use crate::{Die, DieRef, Symbols, R};
@@ -211,7 +211,7 @@ impl Symbols {
         let (u, e) = self.entry(var).ok_or("invalid variable reference")?;
         if let Some(cv) = e.attr_value(gimli::DW_AT_const_value) {
             return Ok(match cv {
-                AttributeValue::Block(b) => Loc::Value(b.slice().to_vec()),
+                AttributeValue::Block(b) => Loc::Value(b.to_slice().map_err(|e| e.to_string())?.into_owned()),
                 other => match attr_int(&other) {
                     Some(x) => Loc::Value(x.to_le_bytes().to_vec()),
                     None => Loc::OptimizedOut,
@@ -221,7 +221,7 @@ impl Symbols {
         let Some(v) = e.attr_value(gimli::DW_AT_location) else { return Ok(Loc::OptimizedOut) };
         let Some(expr) = self.location_expr(u, v, pc)? else { return Ok(Loc::OptimizedOut) };
         let needs_fb = {
-            let mut ops = expr.operations(u.encoding());
+            let mut ops = expr.clone().operations(u.encoding());
             let mut found = false;
             while let Ok(Some(op)) = ops.next() {
                 found |= matches!(op, Operation::FrameOffset { .. });
@@ -253,6 +253,22 @@ pub fn table_location(loc: &LocDesc, size: usize, regs: Regs) -> Loc {
             Loc::Value(b)
         }
     }
+}
+
+/// The name of an enum value's variant, without its fields: those of a DWARF operation can hold
+/// a reader, whose `Debug` output is the whole section.
+fn variant_name(v: &dyn std::fmt::Debug) -> String {
+    struct Name(String);
+    impl std::fmt::Write for Name {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            let end = s.find(|c: char| !c.is_alphanumeric()).unwrap_or(s.len());
+            self.0.push_str(&s[..end]);
+            if end < s.len() { Err(std::fmt::Error) } else { Ok(()) }
+        }
+    }
+    let mut name = Name(String::new());
+    let _ = std::fmt::write(&mut name, format_args!("{v:?}"));
+    name.0
 }
 
 /// Evaluates a DWARF location description.
@@ -312,10 +328,10 @@ pub fn eval_location(expr: gimli::Expression<R>, enc: gimli::Encoding, regs: Reg
                 stack.push(u64::from_le_bytes(w));
             }
             Operation::StackValue => return Ok(Loc::Value(pop(&mut stack)?.to_le_bytes().to_vec())),
-            Operation::ImplicitValue { data } => return Ok(Loc::Value(data.slice().to_vec())),
+            Operation::ImplicitValue { data } => return Ok(Loc::Value(data.to_slice().map_err(|e| e.to_string())?.into_owned())),
             Operation::Piece { .. } => break,
             Operation::Nop => {}
-            other => return Err(format!("unsupported DWARF operation {other:?}")),
+            other => return Err(format!("unsupported DWARF operation {}", variant_name(&other))),
         }
     }
     stack.pop().map(|a| Loc::Memory(a as u32)).ok_or_else(|| "empty location expression".into())

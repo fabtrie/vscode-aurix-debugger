@@ -220,7 +220,7 @@ All clients of a session (REST, MCP, VS Code over TCF) share it:
 - **Conditions:** a `condition` (C expression) is evaluated by the server on the halted core, in its top frame. When it is zero the core resumes before any client hears of the halt (the event stream still shows halt and resume). Checked during a source step over a function too. Every hit is a real halt (a few ms).
 - **Writes:** API memory and register writes send `Memory.memoryChanged` / `Registers.registerChanged`; VS Code refreshes its views.
 - **Source steps:** while VS Code runs a source step, API `resume`, `step` and `reset` fail with `busy`; `halt` cancels the step.
-- **Symbols:** `load_symbols` works without VS Code. One symbol set per core, last writer wins (a later VS Code session replaces what the API loaded, and vice versa). `symbols` reports what is loaded.
+- **Symbols:** `load_symbols` works without VS Code. Files are read at the start of a session (`load_symbols`, `launch`, a new VS Code session) and when the flash is programmed, not in between; one version of each is kept. One symbol set per core, last writer wins (a later VS Code session replaces what the API loaded, and vice versa). `symbols` reports what is loaded.
 
 ### Python
 
@@ -389,6 +389,7 @@ Server frames:
 {"type":"point_error","point":3,"message":"PL0_ERR_DATA","muted":false}
 {"type":"state","t_us":127000,"state":"stalled"}
 {"type":"changed","id":2,"point":1,"interval_us":2000,"rate_hz":500.0}
+{"type":"points","points":[{"id":1,"name":"g_motor.speed_rpm","address":2147489408,"size":4, ...}]}
 {"type":"error","id":4,"code":"bad_request","message":"..."}
 ```
 
@@ -415,6 +416,11 @@ Samples are columnar: `points[i]` pairs with `values[i]`; a tick carries only th
 - `mode`: `every_tick` (default) or `on_change`. On-change saves stream bandwidth, not probe traffic (still read every period). The first read is always sent; the baseline is dropped on a device reset and on `resume`. A quiet point sends nothing; `resend_after_us` sets a floor. Bit fields compare only their own bits.
 - Encodings from the DWARF type: `int`, `uint`, `float`, `bool`, `enum` (enumerator name, or the number if none matches), `hex` for aggregates, unknown types and anything over 8 bytes. Non-finite floats are `"nan"`, `"inf"`, `"-inf"`. A `uint` above 2^53 loses precision in `JSON.parse`: use `decode: false` for 64-bit counters read by JavaScript.
 - Only globals and statics; frame locals are rejected. Names need symbols (`load_symbols`, or a VS Code debug session). A point that fails to resolve gets `error` and `interval_us: 0`; the rest runs.
+
+**After flashing:**
+- Points given by `expression` are looked up again when the flash is programmed or other symbols are loaded. They keep their `id`, rate and mode, and deliver nothing between the programming and the look-up.
+- A `points` frame (entries as in `config`) lists those whose address, size or type changed. Samples before it are of the old place, samples after it of the new one.
+- A variable the new program does not have gets `error` and no samples, until a program has it again. Points given by `address` stay where they are.
 
 **Backpressure and caps:**
 - Each session has a bounded queue (`queue`, default 256 ticks). A slow client loses the newest messages and gets `overrun`.
@@ -470,7 +476,7 @@ Time stamps:
 | `trace_status` | GET `/api/v1/trace` | `{Armed, Owner, Done, Fill, LostByReset, Last}`. `Fill` 0..1; a ring stays at 1 after its first lap. |
 | `trace_stop` | | Stop and read the trace RAM. |
 | `trace_read` | GET `/api/v1/trace/read?max=N` | Decode the last recording. |
-| `trace_auto` | POST `/api/v1/trace/auto` | `{"config": {...}}` (null ends it): arm whenever the traced core is resumed (not stepped), read at the halt. A trace in use by another owner or still recording is left alone. |
+| `trace_auto` | POST `/api/v1/trace/auto` | `{"config": {...}}` (null ends it): arm whenever the traced core is resumed (not stepped), read at the halt. A trace in use by another owner or still recording is left alone. After flash programming the configuration is applied again, so a `function` is traced at its new address; if the program does not have it any more, the automatic trace is switched off with a warning. |
 | `trace_insns` | GET `/api/v1/trace/insns?from=&count=` | Rows with registers (below). |
 | `trace_regs` | GET `/api/v1/trace/regs?at=` | All registers and the call stack after a row. |
 | `trace_find` | | Search by address, register value (`d15=0xC`), register write (`a4 changes`) or text. |
@@ -520,6 +526,7 @@ Results:
 - **What is restored:** registers that differ; stacks and CSA by difference; other RAM only where the core wrote (from the recording, or the instruction model for a step), else by difference (`ByDifference`, with `Why`). Stores to peripheral registers are listed in `NotUndone`.
 - **A point inside an action:** the checkpoint is restored and the core runs to the row's address as often as the recording says (breakpoints out of the hardware; `max_hits` when the recording lost its start). The new recording and the exact registers are compared with the old (`Diverged`).
 - **Protection:** the restore reads `CPUx_SPR_SPROT_*`, `CPUx_DLMU_SPROT_*` first. Bytes closed to the debugger are never written: in the core's own regions the restore is refused before anything changes; elsewhere they are listed in `NotUndone.Protected`. Everything written is read back. LMU/DLMU at the `0xB` alias.
+- **Flash programming** starts the mode anew: no checkpoints, and the RAM regions, stacks and context save areas of the new program (from its ELF file). If they are not known, the mode is switched off with a warning. Switched on with Tcl's `reverse on`, it keeps its regions.
 - **History is cleared** by a reset, by flash programming, and when the core ran without the debugger (another client, a script). A run that is no action (e.g. after attaching to a running application) is recorded without a checkpoint (`reverse_status` `RecordingRun`).
 - **TCF:** `AurixReverse` (`enable`, `disable`, `status`, `history`, `back`, `continue`, `goto`, event `changed`). An operation ends like a source step: Memory/Registers change events, then one `contextSuspended` (`Step back`, `Breakpoint (reverse)`, `Step back (start of history)`).
 - **Tcl:** `reverse on -region <start> <len> [-private] … | off | status | history | back | goto <index> | peek <index> <addr> <len>` (restores whole actions by difference).

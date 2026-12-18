@@ -97,6 +97,7 @@ pub fn start(shared: Arc<Shared>) {
                     shared.stacks.lock().unwrap().clear();
                     crate::trace_insns::end_replay(&shared, None);
                 }
+                Event::Flashed { files } => shared.flashed(&files),
                 Event::Health { health } => {
                     shared.broadcast(&wire::event("AurixTarget", "healthChanged", &[crate::health_json(health).to_string()]));
                 }

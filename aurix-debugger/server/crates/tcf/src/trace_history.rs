@@ -111,7 +111,7 @@ fn build(sh: &Shared, h: &History, key: Fingerprint) -> HistoryView {
     let mut files: Vec<String> = Vec::new();
     let mut parts = Vec::new();
     let last = h.current();
-    let img = set.as_ref().map(|s| crate::trace::Image::of(sh, s)).unwrap_or_default();
+    let img = set.as_ref().map(|s| crate::trace::Image::of(s)).unwrap_or_default();
     let mut code = mcds::flow::CapstoneCode::new(|a: u32, n: usize| img.read(a, n)).ok();
     for j in 0..last.map_or(0, |l| l + 1) {
         let cp = &h.cps[j];

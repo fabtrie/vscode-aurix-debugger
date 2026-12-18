@@ -27,7 +27,7 @@ mod wire;
 
 use std::collections::HashMap;
 use std::net::TcpListener;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -95,6 +95,9 @@ pub fn health_json(h: Option<aurix_core::adapter::LinkHealth>) -> serde_json::Va
     }
 }
 
+/// Called when the symbols or the program in the flash changed; false: not needed any more.
+pub type Follower = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// State shared by all TCF connections.
 pub struct Shared {
     pub handle: ServerHandle,
@@ -124,8 +127,14 @@ pub struct Shared {
     /// Reverse debugging: the decoded recordings of the actions, by checkpoint ID (with the
     /// recording's stop time).
     pub reverse_cache: Mutex<HashMap<u64, (std::time::SystemTime, Arc<trace_insns::ProgramTrace>)>>,
-    /// The code image of the last symbol set it was asked for ([`trace::Image::of`]).
-    pub(crate) code_image: Mutex<Option<(Arc<symstore::SymbolSet>, Arc<trace::Image>)>>,
+    /// [`SymbolStore::changes`] when the session last followed a change of the symbols.
+    symbols_seen: AtomicUsize,
+    /// The automatic trace and reverse debugging as they were asked for, with what that came to:
+    /// asked for again with the next program ([`trace::follow`], [`reverse::follow`]).
+    pub(crate) auto_request: Mutex<Option<(Value, mcds::TraceConfig)>>,
+    pub(crate) reverse_request: Mutex<Option<(Value, aurix_core::reverse::Config)>>,
+    /// What looks addresses up in the symbols and keeps them ([`Self::follow_symbols`]).
+    followers: Mutex<Vec<Follower>>,
     /// The instruction trace of the whole reverse debugging history, while it is current.
     pub trace_history: Mutex<Option<Arc<trace_history::HistoryView>>>,
     /// The trace replay the debugger shows instead of the halted core, while one is active.
@@ -155,6 +164,9 @@ impl Shared {
     /// Makes `aw` the session's OS awareness. Loads run beside each other (a thread each), so one
     /// that finishes after a load started later is refused: the last file asked for stays.
     pub fn store_orti(&self, ticket: u64, aw: orti::Awareness) -> Result<(), String> {
+        if !self.symbols.lock().unwrap().is_current(&aw.syms) {
+            return Err(format!("{}: the symbols were replaced meanwhile", aw.file.display()));
+        }
         let mut slot = self.orti.lock().unwrap();
         if self.orti_stored.load(Ordering::Relaxed) > ticket {
             return Err(format!("{}: another ORTI file was loaded meanwhile", aw.file.display()));
@@ -162,6 +174,99 @@ impl Shared {
         self.orti_stored.store(ticket, Ordering::Relaxed);
         *slot = Some(Arc::new(aw));
         Ok(())
+    }
+
+    /// The symbol files or their assignment to the cores changed: everything derived from them
+    /// follows.
+    pub fn symbols_changed(&self) {
+        if self.update_derived() {
+            self.look_up_again();
+        }
+    }
+
+    /// Has `f` called whenever addresses looked up in the symbols are to be looked up again.
+    pub fn follow_symbols(&self, f: Follower) {
+        self.followers.lock().unwrap().push(f);
+    }
+
+    fn look_up_again(&self) {
+        profile::follow(self);
+        trace::follow(self);
+        reverse::follow(self);
+        // Called without the lock: a follower takes locks of its own.
+        let list = self.followers.lock().unwrap().clone();
+        let done: Vec<&Follower> = list.iter().filter(|f| !f()).collect();
+        self.followers.lock().unwrap().retain(|f| !done.iter().any(|d| Arc::ptr_eq(d, f)));
+    }
+
+    /// Returns whether the symbols are others than the last time.
+    fn update_derived(&self) -> bool {
+        let changes = self.symbols.lock().unwrap().changes();
+        let changed = self.symbols_seen.swap(changes, Ordering::SeqCst) != changes;
+        if changed {
+            *self.trace.lock().unwrap() = None;
+            *self.trace_history.lock().unwrap() = None;
+            self.reverse_cache.lock().unwrap().clear();
+            self.reload_orti();
+        }
+        self.stacks.lock().unwrap().clear();
+        self.reresolve_breakpoints();
+        if changed {
+            self.broadcast(&wire::event("MemoryMap", "changed", &[json(CONTAINER)]));
+        }
+        changed
+    }
+
+    /// Resolves the ORTI file against the new version of its symbols; without one it is unloaded.
+    fn reload_orti(&self) {
+        let Some(old) = self.orti.lock().unwrap().clone() else { return };
+        let new = {
+            let store = self.symbols.lock().unwrap();
+            if store.is_current(&old.syms) {
+                return;
+            }
+            store.file(&old.syms.path)
+        };
+        let ticket = self.orti_ticket();
+        let file = old.file.display();
+        let r = new.ok_or_else(|| "its symbols are not loaded any more".to_string()).and_then(|syms| orti::Awareness::load(&old.file, syms));
+        match r.and_then(|aw| self.store_orti(ticket, aw)) {
+            Ok(()) => log_info!("ORTI: {file} resolved against the new symbols"),
+            Err(e) => {
+                log_warn!("ORTI: {file} unloaded: {e}");
+                let mut slot = self.orti.lock().unwrap();
+                if slot.as_ref().is_some_and(|aw| Arc::ptr_eq(aw, &old)) {
+                    *slot = None;
+                }
+            }
+        }
+    }
+
+    /// The flash was programmed: the symbols become those of the new program.
+    pub(crate) fn flashed(&self, files: &[aurix_core::image::FlashedFile]) {
+        let replaced = {
+            let mut store = self.symbols.lock().unwrap();
+            let before = store.changes();
+            store.flashed(files);
+            store.changes() != before
+        };
+        if replaced {
+            // A recording of the old program cannot be decoded with the new one's code.
+            self.handle.call(|cx| cx.with(|c| c.mcds.last = None));
+        }
+        self.update_derived();
+        // Also with the same symbols: the points have waited since the flash was programmed.
+        self.look_up_again();
+    }
+
+    /// Runs a Tcl command. When it returns, the session has followed what it did to the flash.
+    pub fn after_flashing<T>(&self, command: impl FnOnce() -> T) -> T {
+        let before = aurix_core::events::flashed_count();
+        let r = command();
+        if aurix_core::events::flashed_count() != before {
+            self.flush_events(std::time::Duration::from_secs(60));
+        }
+        r
     }
 
     pub fn subscribe(&self) -> Receiver<SessionEvent> {
@@ -421,7 +526,10 @@ pub fn session(handle: ServerHandle) -> Arc<Shared> {
         trace: Mutex::new(None),
         reverse_cache: Mutex::new(HashMap::new()),
         trace_history: Mutex::new(None),
-        code_image: Mutex::new(None),
+        symbols_seen: AtomicUsize::new(0),
+        auto_request: Mutex::new(None),
+        reverse_request: Mutex::new(None),
+        followers: Mutex::new(Vec::new()),
         replay: Mutex::new(None),
         live: Mutex::new(live::LiveSets::default()),
         listeners: Mutex::new(Vec::new()),

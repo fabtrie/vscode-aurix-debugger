@@ -107,7 +107,7 @@ pub fn program_trace(sh: &Shared, r: &Recording) -> Result<Arc<ProgramTrace>, St
 /// from them too; `mem`: memory at the end of the recording.
 pub fn build_with(sh: &Shared, r: &Recording, entry: Option<&[u32]>, mem: MemAt) -> Result<ProgramTrace, String> {
     let set = sh.symbols_for("");
-    let img = set.as_ref().map(|s| Image::of(sh, s)).unwrap_or_default();
+    let img = set.as_ref().map(|s| Image::of(s)).unwrap_or_default();
     if img.segs.is_empty() {
         return Err("no code to decode the program trace with (load the ELF of the application)".into());
     }

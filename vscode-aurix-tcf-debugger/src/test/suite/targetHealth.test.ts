@@ -20,6 +20,7 @@ const quietLogger: TCFLogger = {
 class RecordingClient extends TCFClient {
 	health: (TargetHealth | null)[] = [];
 	lost: string[] = [];
+	symbolChanges = 0;
 
 	constructor() {
 		super(quietLogger, new SmallCommandStamper());
@@ -34,6 +35,9 @@ class RecordingClient extends TCFClient {
 	}
 	protected onProbeLost(why: string): void {
 		this.lost.push(why);
+	}
+	protected onSymbolsChanged(): void {
+		this.symbolChanges++;
 	}
 	protected onBreakpoint(_id: string, _status: InstanceStatusData[]): void { }
 	protected onBreakpointRemoved(_ids: string[]): void { }
@@ -74,6 +78,12 @@ suite('Target health (AurixTarget)', () => {
 		c.event('AurixTarget', 'somethingNew', [b('1')]); // ignored
 		assert.deepStrictEqual(c.health, [{ state: 'noDebugAccess', text: 'locked', vrefMv: 3300 }, null]);
 		assert.deepStrictEqual(c.lost, ['miniWiggler gone', '']);
+	});
+
+	test('the client dispatches changed symbols', () => {
+		const c = new RecordingClient();
+		c.event('MemoryMap', 'changed', [b('"S0.D0"'), EMPTY]);
+		assert.strictEqual(c.symbolChanges, 1);
 	});
 
 	test('getHealth is only sent to servers with the AurixTarget service', async () => {

@@ -13,8 +13,9 @@
 //! the core thread fills a bounded channel with raw bytes, a thread per session decodes them to
 //! JSON, and the socket task only writes.
 
+use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -27,11 +28,55 @@ use aurix_core::daq::{self, DaqMsg, DaqState, PointId, SampleMode, SessionCfg, S
 use crate::core_impl::CoreApi;
 use crate::daq_resolve::{self, Decoder, Resolved, Spec};
 
-/// Per-point state the decoding thread needs; built once at resolve time.
+/// A point of the session.
 struct Live {
     id: PointId,
     name: String,
+    /// For the values the decoding thread gets now.
     decoder: Decoder,
+    /// As the client gave it, to look it up again.
+    spec: Spec,
+    place: Place,
+}
+
+/// What the client was told about where a point is and how its values read.
+#[derive(PartialEq)]
+struct Place {
+    address: Option<u32>,
+    size: Option<u32>,
+    bits: Option<(u32, u32)>,
+    type_name: Option<String>,
+    decoder: Decoder,
+    error: Option<String>,
+}
+
+impl Place {
+    fn of(r: &Resolved) -> Place {
+        Place {
+            address: r.address,
+            size: r.size,
+            bits: r.bits,
+            type_name: r.type_name.clone(),
+            decoder: r.decoder.clone(),
+            error: r.error.clone(),
+        }
+    }
+}
+
+/// Points looked up again, in effect from the [`DaqMsg::Moved`] with their number on.
+struct Move {
+    gen: u64,
+    decoders: Vec<(PointId, Decoder)>,
+    /// What to tell the client, if anything is different for it.
+    frame: Option<String>,
+}
+
+/// The points of a session, shared with its decoding thread.
+#[derive(Default)]
+struct Points {
+    live: Vec<Live>,
+    moves: VecDeque<Move>,
+    moves_made: u64,
 }
 
 /// Removes the session from the core registry however the socket ends, including on a panic.
@@ -183,48 +228,99 @@ fn parse_spec(v: &Value, dflt_mode: (SampleMode, bool), dflt_interval: u32) -> R
 /// Every point of one call is registered in a single core job, so they all get the same starting
 /// instant and share their ticks. Resolving a name takes a moment, so adding them one at a time
 /// would scatter their phases and produce one message per point instead of one per tick.
-fn add_points(api: &Arc<CoreApi>, id: SessionId, specs: &[Spec], live: &mut Vec<Live>) -> Result<Vec<Value>, String> {
+fn add_points(api: &CoreApi, id: SessionId, specs: &[Spec], live: &mut Vec<Live>) -> Result<Vec<Value>, String> {
     let cores = tcf::cores(&api.handle);
     let mut out = Vec::with_capacity(specs.len());
     // Resolved points waiting to be registered, with the slot in `out` that reports them.
-    let mut pending: Vec<(usize, Resolved)> = Vec::new();
+    let mut pending: Vec<(usize, &Spec, Resolved)> = Vec::new();
     for spec in specs {
-        // A point may name its own core, for HSM-private memory or MCS program RAM; its symbols
-        // are used, else those of the first core that has any.
-        let core = match &spec.target {
-            Some(n) => match cores.iter().find(|c| &c.name == n || c.idx.to_string() == *n) {
-                Some(c) => Some(c),
-                None => {
-                    let given = spec.expression.clone().or_else(|| spec.address.map(|a| format!("0x{a:08x}")));
-                    let name = spec.name.clone().or(given).unwrap_or_default();
-                    out.push(point_json(&Resolved::failed(spec, name, format!("unknown target '{n}'")), None));
-                    continue;
-                }
-            },
-            None => None,
-        };
-        let r = daq_resolve::resolve(&api.session, core, spec);
+        let r = look_up(api, &cores, spec);
         if r.cfg.is_none() {
             out.push(point_json(&r, None));
             continue;
         }
         out.push(Value::Null); // filled in once the point has an id
-        pending.push((out.len() - 1, r));
+        pending.push((out.len() - 1, spec, r));
     }
     if pending.is_empty() {
         return Ok(out);
     }
-    let cfgs: Vec<_> = pending.iter().filter_map(|(_, r)| r.cfg.clone()).collect();
+    let cfgs: Vec<_> = pending.iter().filter_map(|(_, _, r)| r.cfg.clone()).collect();
     let granted = api
         .handle
         .call(move |cx| cx.with(|c| c.daq.add_points(id, &cfgs, std::time::Instant::now())))
         .ok_or("the debug server stopped")?
         .map_err(|e| e.to_string())?;
-    for ((slot, r), (pid, _)) in pending.into_iter().zip(granted) {
-        live.push(Live { id: pid, name: r.name.clone(), decoder: r.decoder.clone() });
+    for ((slot, spec, r), (pid, _)) in pending.into_iter().zip(granted) {
+        live.push(Live { id: pid, name: r.name.clone(), decoder: r.decoder.clone(), spec: spec.clone(), place: Place::of(&r) });
         out[slot] = point_json(&r, Some(pid));
     }
     Ok(out)
+}
+
+/// Where a point is now.
+fn look_up(api: &CoreApi, cores: &[tcf::CoreInfo], spec: &Spec) -> Resolved {
+    // A point may name its own core, for HSM-private memory or MCS program RAM; its symbols are
+    // used, else those of the first core that has any.
+    let core = match &spec.target {
+        Some(n) => match cores.iter().find(|c| &c.name == n || c.idx.to_string() == *n) {
+            Some(c) => Some(c),
+            None => {
+                let given = spec.expression.clone().or_else(|| spec.address.map(|a| format!("0x{a:08x}")));
+                let name = spec.name.clone().or(given).unwrap_or_default();
+                return Resolved::failed(spec, name, format!("unknown target '{n}'"));
+            }
+        },
+        None => None,
+    };
+    daq_resolve::resolve(&api.session, core, spec)
+}
+
+/// The symbols or the program changed: looks the points given by name up again and moves them. A
+/// variable that is gone keeps its point, which delivers nothing until a program has it again.
+fn follow(api: &CoreApi, id: SessionId, points: &Mutex<Points>) {
+    // Held over the move, so that neither a later one nor a point being added gets in between.
+    let mut guard = points.lock().unwrap();
+    let Points { live, moves, moves_made } = &mut *guard;
+    let cores = tcf::cores(&api.handle);
+    let (mut places, mut decoders, mut told) = (Vec::new(), Vec::new(), Vec::new());
+    for l in live.iter_mut().filter(|l| l.spec.address.is_none()) {
+        let mut r = look_up(api, &cores, &l.spec);
+        if let Some(e) = r.cfg.as_ref().and_then(|c| c.check().err()) {
+            r = Resolved::failed(&l.spec, l.name.clone(), e.to_string());
+        }
+        let place = Place::of(&r);
+        if place != l.place {
+            told.push(point_json(&r, Some(l.id)));
+            l.place = place;
+        }
+        places.push((l.id, r.cfg));
+        decoders.push((l.id, r.decoder));
+    }
+    if places.is_empty() {
+        return;
+    }
+    *moves_made += 1;
+    let gen = *moves_made;
+    let frame = (!told.is_empty()).then(|| json!({ "type": "points", "points": told }).to_string());
+    moves.push_back(Move { gen, decoders, frame });
+    let _ = api.handle.call(move |cx| cx.with(|c| c.daq.move_points(id, gen, &places, std::time::Instant::now())));
+}
+
+/// The stream has reached the move `gen`: what follows reads as the points are now. Returns the
+/// frames that tell the client.
+fn moved(points: &mut Points, gen: u64) -> Vec<String> {
+    let mut frames = Vec::new();
+    while points.moves.front().is_some_and(|m| m.gen <= gen) {
+        let Some(m) = points.moves.pop_front() else { break };
+        for (id, d) in m.decoders {
+            if let Some(l) = points.live.iter_mut().find(|l| l.id == id) {
+                l.decoder = d;
+            }
+        }
+        frames.extend(m.frame);
+    }
+    frames
 }
 
 /// Turns one core message into a frame, or `None` when there is nothing to say.
@@ -279,6 +375,8 @@ fn frame(msg: DaqMsg, live: &[Live]) -> Option<String> {
             };
             Some(json!({ "type": "state", "t_us": t_us, "state": s }).to_string())
         }
+        // Handled by the decoding thread itself.
+        DaqMsg::Moved { .. } => None,
     }
 }
 
@@ -286,15 +384,18 @@ fn frame(msg: DaqMsg, live: &[Live]) -> Option<String> {
 ///
 /// Decoding belongs here: not on the core thread, which must only move bytes, and not on the
 /// single-threaded async runtime, which serves every other API client.
-fn spawn_decoder(id: SessionId, rx: Receiver<DaqMsg>, tx: tokio::sync::mpsc::Sender<String>, live: Arc<std::sync::Mutex<Vec<Live>>>) {
+fn spawn_decoder(id: SessionId, rx: Receiver<DaqMsg>, tx: tokio::sync::mpsc::Sender<String>, points: Arc<Mutex<Points>>) {
     let _ = thread::Builder::new().name(format!("daq-{id}")).spawn(move || loop {
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(msg) => {
-                let f = {
-                    let l = live.lock().unwrap();
-                    frame(msg, &l)
+                let frames: Vec<String> = {
+                    let mut p = points.lock().unwrap();
+                    match msg {
+                        DaqMsg::Moved { gen } => moved(&mut p, gen),
+                        msg => frame(msg, &p.live).into_iter().collect(),
+                    }
                 };
-                if let Some(f) = f {
+                for f in frames {
                     // Blocking send: back pressure reaches the core, which then drops and counts.
                     if tx.blocking_send(f).is_err() {
                         return;
@@ -313,7 +414,7 @@ fn spawn_decoder(id: SessionId, rx: Receiver<DaqMsg>, tx: tokio::sync::mpsc::Sen
 
 async fn serve(api: Arc<CoreApi>, mut socket: WebSocket) {
     // Nothing is sampled until the client subscribes.
-    let mut state: Option<(Guard, Arc<std::sync::Mutex<Vec<Live>>>, tokio::sync::mpsc::Receiver<String>)> = None;
+    let mut state: State = None;
 
     loop {
         // Either a client frame, or a sample to write.
@@ -381,7 +482,7 @@ async fn serve(api: Arc<CoreApi>, mut socket: WebSocket) {
     }
 }
 
-type State = Option<(Guard, Arc<std::sync::Mutex<Vec<Live>>>, tokio::sync::mpsc::Receiver<String>)>;
+type State = Option<(Guard, Arc<Mutex<Points>>, tokio::sync::mpsc::Receiver<String>)>;
 
 fn handle_op(api: &Arc<CoreApi>, state: &mut State, op: &str, v: &Value, req_id: Option<u64>) -> String {
     match op {
@@ -419,13 +520,21 @@ fn handle_op(api: &Arc<CoreApi>, state: &mut State, op: &str, v: &Value, req_id:
                 None => return err_frame(req_id, "failed", "the debug server stopped"),
             };
             let guard = Guard { api: api.clone(), id };
-            let mut live = Vec::new();
-            let points = match add_points(api, id, &specs, &mut live) {
+            let live = Arc::new(Mutex::new(Points::default()));
+            // Before the first look-up: symbols that change during it are followed as well.
+            let (a, l) = (Arc::downgrade(api), Arc::downgrade(&live));
+            api.session.follow_symbols(Arc::new(move || match (a.upgrade(), l.upgrade()) {
+                (Some(api), Some(points)) => {
+                    follow(&api, id, &points);
+                    true
+                }
+                _ => false,
+            }));
+            let points = match add_points(api, id, &specs, &mut live.lock().unwrap().live) {
                 Ok(p) => p,
                 Err(e) => return err_frame(req_id, "bad_request", e),
             };
             let epoch_unix_us = api.handle.call(move |cx| cx.with(|c| c.daq.get(id).map(|s| s.epoch_unix_us))).flatten().unwrap_or(0);
-            let live = Arc::new(std::sync::Mutex::new(live));
             let (tx, out) = tokio::sync::mpsc::channel(64);
             spawn_decoder(id, rx, tx, live.clone());
             *state = Some((guard, live, out));
@@ -455,7 +564,7 @@ fn handle_op(api: &Arc<CoreApi>, state: &mut State, op: &str, v: &Value, req_id:
                 None => return err_frame(req_id, "bad_request", "`points` must be an array"),
             };
             let mut l = live.lock().unwrap();
-            match add_points(api, guard.id, &specs, &mut l) {
+            match add_points(api, guard.id, &specs, &mut l.live) {
                 Ok(points) => json!({ "type": "changed", "id": req_id, "points": points }).to_string(),
                 Err(e) => err_frame(req_id, "bad_request", e),
             }
@@ -468,11 +577,11 @@ fn handle_op(api: &Arc<CoreApi>, state: &mut State, op: &str, v: &Value, req_id:
             let id = guard.id;
             let gone = ids.clone();
             let _ = api.handle.call(move |cx| cx.with(|c| c.daq.remove_points(id, &gone)));
-            live.lock().unwrap().retain(|l| !ids.contains(&l.id));
+            live.lock().unwrap().live.retain(|l| !ids.contains(&l.id));
             json!({ "type": "changed", "id": req_id, "removed": ids }).to_string()
         }
         "set_rate" => {
-            let Some((guard, _, _)) = state.as_mut() else {
+            let Some((guard, live, _)) = state.as_mut() else {
                 return err_frame(req_id, "not_found", "subscribe first");
             };
             let Some(point) = v.get("point").and_then(Value::as_u64).map(|x| x as PointId) else {
@@ -485,17 +594,22 @@ fn handle_op(api: &Arc<CoreApi>, state: &mut State, op: &str, v: &Value, req_id:
             };
             let id = guard.id;
             match api.handle.call(move |cx| cx.with(|c| c.daq.set_interval(id, point, interval_us, std::time::Instant::now()))) {
-                Some(Ok(granted)) => json!({
-                    "type": "changed", "id": req_id, "point": point,
-                    "interval_us": granted, "rate_hz": 1_000_000.0 / granted as f64,
-                })
-                .to_string(),
+                Some(Ok(granted)) => {
+                    if let Some(l) = live.lock().unwrap().live.iter_mut().find(|l| l.id == point) {
+                        l.spec.interval_us = interval_us;
+                    }
+                    json!({
+                        "type": "changed", "id": req_id, "point": point,
+                        "interval_us": granted, "rate_hz": 1_000_000.0 / granted as f64,
+                    })
+                    .to_string()
+                }
                 Some(Err(e)) => err_frame(req_id, "not_found", e.to_string()),
                 None => err_frame(req_id, "failed", "the debug server stopped"),
             }
         }
         "set_mode" => {
-            let Some((guard, _, _)) = state.as_mut() else {
+            let Some((guard, live, _)) = state.as_mut() else {
                 return err_frame(req_id, "not_found", "subscribe first");
             };
             let Some(point) = v.get("point").and_then(Value::as_u64).map(|x| x as PointId) else {
@@ -508,7 +622,12 @@ fn handle_op(api: &Arc<CoreApi>, state: &mut State, op: &str, v: &Value, req_id:
             };
             let id = guard.id;
             match api.handle.call(move |cx| cx.with(|c| c.daq.set_mode(id, point, mode))) {
-                Some(Ok(())) => json!({ "type": "changed", "id": req_id, "point": point, "mode": mode_name(mode) }).to_string(),
+                Some(Ok(())) => {
+                    if let Some(l) = live.lock().unwrap().live.iter_mut().find(|l| l.id == point) {
+                        l.spec.mode = mode;
+                    }
+                    json!({ "type": "changed", "id": req_id, "point": point, "mode": mode_name(mode) }).to_string()
+                }
                 Some(Err(e)) => err_frame(req_id, "not_found", e.to_string()),
                 None => err_frame(req_id, "failed", "the debug server stopped"),
             }
@@ -531,7 +650,7 @@ fn handle_op(api: &Arc<CoreApi>, state: &mut State, op: &str, v: &Value, req_id:
             };
             let id = guard.id;
             let stats = api.handle.call(move |cx| cx.with(|c| c.daq.stats(id))).flatten();
-            let names: Vec<Value> = live.lock().unwrap().iter().map(|l| json!({ "id": l.id, "name": l.name, "encoding": l.decoder.name() })).collect();
+            let names: Vec<Value> = live.lock().unwrap().live.iter().map(|l| json!({ "id": l.id, "name": l.name, "encoding": l.decoder.name() })).collect();
             json!({
                 "type": "status", "id": req_id, "points": names,
                 "dropped": stats.map(|s| s.dropped).unwrap_or(0),

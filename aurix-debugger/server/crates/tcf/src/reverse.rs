@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 
 use aurix_core::reverse::{self as rv, Region, Written};
 use aurix_core::target::{DebugReason, RunMode, TargetState};
-use aurix_core::{log_info, ops};
+use aurix_core::{log_info, log_warn, ops};
 use mcds::replay::{self, solve::Class, Row};
 use mcds::Step;
 
@@ -110,48 +110,33 @@ fn merge(mut list: Vec<Region>) -> Vec<Region> {
 /// The RAM regions to save for core `coreid`: the ELF's allocated writable sections in RAM, its
 /// stacks and context save area (private), the extra `Regions`, without `Exclude`.
 fn build_regions(sh: &Shared, ctx: &str, coreid: u32, v: &Value) -> Result<(Vec<Region>, Vec<String>), String> {
-    use object::{Object, ObjectSection, ObjectSymbol, SectionFlags};
     let mut notes = Vec::new();
     let core = coreid as u8;
     let ram = |a: u32| replay::place(core, a);
     let mut shared_list: Vec<Region> = Vec::new();
     // ELF symbol table: name -> (address, size).
-    let mut symbols: HashMap<String, (u32, u32)> = HashMap::new();
-    if let Some(set) = sh.symbols_for(ctx) {
+    let mut symbols: HashMap<&str, (u32, u32)> = HashMap::new();
+    let set = sh.symbols_for(ctx);
+    if let Some(set) = &set {
         for (_, s) in &set.elfs {
-            let parsed = std::fs::read(&s.path).map_err(|e| e.to_string());
-            let data = match parsed {
-                Ok(d) => d,
-                Err(e) => {
-                    notes.push(format!("{} not read ({e}): its sections are not saved", s.path.display()));
-                    continue;
-                }
-            };
-            let Ok(obj) = object::File::parse(&*data) else {
+            let Some(elf) = &s.elf else {
                 notes.push(format!("{} is not an ELF file: its sections are not saved", s.path.display()));
                 continue;
             };
-            for sec in obj.sections() {
-                let SectionFlags::Elf { sh_flags, .. } = sec.flags() else { continue };
-                // SHF_WRITE | SHF_ALLOC
-                if (sh_flags.0 as u64) & 0x3 != 0x3 || sec.size() == 0 {
-                    continue;
-                }
-                let (g, class) = ram(sec.address() as u32);
+            for sec in &elf.writable {
+                let (g, class) = ram(sec.addr);
                 if class != Class::Ram {
                     continue;
                 }
-                let name = sec.name().unwrap_or("?").to_string();
+                let name = sec.name.to_string();
                 let lname = name.to_ascii_lowercase();
                 // A stack or context save area: this core's own (in its DSPR), or another core's.
                 let own_area = lname.contains("stack") || lname.contains("csa");
                 let mine = own_dspr(coreid, g);
-                shared_list.push(Region { start: g, len: sec.size() as u32, private: own_area && mine, foreign: own_area && !mine, name });
+                shared_list.push(Region { start: g, len: sec.size, private: own_area && mine, foreign: own_area && !mine, name });
             }
-            for sym in obj.symbols() {
-                if let Ok(n) = sym.name() {
-                    symbols.entry(n.to_string()).or_insert((sym.address() as u32, sym.size() as u32));
-                }
+            for sym in &elf.symbols {
+                symbols.entry(&sym.name).or_insert((sym.addr, sym.size));
             }
         }
     }
@@ -165,7 +150,7 @@ fn build_regions(sh: &Shared, ctx: &str, coreid: u32, v: &Value) -> Result<(Vec<
     }
     let mut private_ranges: Vec<Region> = Vec::new();
     for (a, b) in &wanted {
-        if let (Some(&(x, _)), Some(&(y, _))) = (symbols.get(a), symbols.get(b)) {
+        if let (Some(&(x, _)), Some(&(y, _))) = (symbols.get(a.as_str()), symbols.get(b.as_str())) {
             let (lo, hi) = (ram(x.min(y)).0, ram(x.max(y)).0);
             if hi > lo && hi - lo <= 0x10_0000 {
                 private_ranges.push(Region { start: lo, len: hi - lo, private: true, foreign: false, name: a.trim_end_matches("_END").to_string() });
@@ -247,6 +232,7 @@ pub fn enable_cmd(sh: &Shared, v: &Value) -> Result<Value, String> {
         verify: v.get("Verify").and_then(Value::as_bool).unwrap_or(false),
     };
     let r2 = regions.clone();
+    let asked = (v.clone(), cfg.clone());
     let coreids: Vec<u32> = cores(&sh.handle).iter().filter(|c| c.arch.name == "tricore").map(|c| c.coreid).collect();
     let ms = call(sh, move |cx| {
         cx.with(|c| -> Result<(u64, Vec<(String, u32, bool)>), String> {
@@ -276,6 +262,7 @@ pub fn enable_cmd(sh: &Shared, v: &Value) -> Result<Value, String> {
             return Err(e);
         }
     };
+    *sh.reverse_request.lock().unwrap() = Some(asked);
     sh.reverse_cache.lock().unwrap().clear();
     *sh.trace_history.lock().unwrap() = None;
     crate::trace_insns::end_replay(sh, None);
@@ -296,7 +283,32 @@ pub fn enable_cmd(sh: &Shared, v: &Value) -> Result<Value, String> {
     Ok(st)
 }
 
+/// Another program was flashed (or its symbols loaded): the mode starts anew for it, with no
+/// checkpoints and with the RAM of the new program. Saving the old one's regions would leave a
+/// Step Back with a mix of two states. If the new regions are not known, it is switched off. A
+/// mode switched on by a Tcl command has addresses only and stays.
+pub(crate) fn follow(sh: &Shared) {
+    let Some((asked, old)) = sh.reverse_request.lock().unwrap().take() else { return };
+    let ours = call(sh, move |cx| {
+        cx.with(|c| {
+            let ours = c.reverse.cfg.as_ref().is_some_and(|c| c.target == old.target && c.regions == old.regions);
+            if ours {
+                rv::disable(c);
+            }
+            ours
+        })
+    });
+    if ours != Ok(true) {
+        return;
+    }
+    if let Err(e) = enable_cmd(sh, &asked) {
+        log_warn!("reverse debugging is off, it cannot be set up for the new program: {e}");
+        broadcast_changed(sh);
+    }
+}
+
 pub fn disable_cmd(sh: &Shared) -> Result<Value, String> {
+    *sh.reverse_request.lock().unwrap() = None;
     call(sh, |cx| cx.with(rv::disable))?;
     sh.reverse_cache.lock().unwrap().clear();
     *sh.trace_history.lock().unwrap() = None;
@@ -483,7 +495,7 @@ fn effects(sh: &Shared, h: &History, j: usize) -> Effects {
     // An instruction step: one instruction between two known states.
     if let (Some(end), "step") = (cp.end.as_ref(), cp.kind.as_str()) {
         let set = sh.symbols_for("");
-        let img = set.as_ref().map(|s| crate::trace::Image::of(sh, s)).unwrap_or_default();
+        let img = set.as_ref().map(|s| crate::trace::Image::of(s)).unwrap_or_default();
         if let Ok(mut code) = mcds::flow::CapstoneCode::new(|a: u32, n: usize| img.read(a, n)) {
             let steps = vec![Step::Insn { addr: cp.pc(), time: None }];
             let r = replay::Replay::build_between(&steps, &mut code, Some(&replay::HaltRegs(cp.regs.clone())), Some(&replay::HaltRegs(end.regs.clone())), &mut |_, _| None, core);
@@ -568,7 +580,7 @@ fn private_writes(sh: &Shared, h: &History, j: usize) -> (Written, bool) {
     }
     let (Some(end), "step") = (cp.end.as_ref(), cp.kind.as_str()) else { return (Vec::new(), false) };
     let set = sh.symbols_for("");
-    let img = set.as_ref().map(|s| crate::trace::Image::of(sh, s)).unwrap_or_default();
+    let img = set.as_ref().map(|s| crate::trace::Image::of(s)).unwrap_or_default();
     let Ok(mut code) = mcds::flow::CapstoneCode::new(|a: u32, n: usize| img.read(a, n)) else { return (Vec::new(), false) };
     let steps = vec![Step::Insn { addr: cp.pc(), time: None }];
     let r = replay::Replay::build_between(&steps, &mut code, Some(&replay::HaltRegs(cp.regs.clone())), Some(&replay::HaltRegs(end.regs.clone())), &mut |_, _| None, core);

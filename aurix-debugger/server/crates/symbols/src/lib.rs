@@ -12,22 +12,21 @@
 //! they complete.
 
 pub mod cdb;
+pub mod elf_data;
 pub mod expr;
 pub mod mcs_asm;
 pub mod scope;
 pub mod types;
 
 use std::collections::HashMap;
-use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use gimli::{AttributeValue, EndianSlice, LittleEndian, UnitOffset};
-use memmap2::Mmap;
-use object::{Object, ObjectSection};
+use gimli::{AttributeValue, EndianArcSlice, LittleEndian, Reader, UnitOffset};
 
-pub type R = EndianSlice<'static, LittleEndian>;
+/// Debug data: a part of a copied section, which it keeps alive.
+pub type R = EndianArcSlice<LittleEndian>;
 pub type Die = gimli::DebuggingInformationEntry<R>;
 
 /// Pseudo DWARF register number for the PC in expressions (`$pc`).
@@ -110,7 +109,10 @@ pub struct Unit {
 
 pub struct Symbols {
     pub path: PathBuf,
-    pub dwarf: gimli::Dwarf<R>,
+    /// The sections copied from the file (see [`elf_data`]).
+    dwarf: gimli::Dwarf<R>,
+    /// What else is used of the file; `None` for a symbol source that is no ELF file.
+    pub elf: Option<elf_data::ElfData>,
     pub units: Vec<Unit>,
     /// Sorted by start address.
     pub functions: Vec<Function>,
@@ -244,28 +246,25 @@ fn index_name(map: &mut HashMap<String, Vec<usize>>, key: &str, i: usize) {
 }
 
 impl Symbols {
+    /// Reads an ELF file. It is free again when this returns: a build can overwrite it while the
+    /// symbols are in use.
     pub fn load(path: &Path) -> Result<Symbols, String> {
+        elf_data::with_file(path, |elf| Self::from_elf(path, elf))
+    }
+
+    /// The symbols of the contents of the ELF file `path`.
+    pub fn from_elf(path: &Path, elf: &[u8]) -> Result<Symbols, String> {
+        Self::with_sections(path, elf, |id| elf_data::SECTIONS.contains(&id))
+    }
+
+    fn with_sections(path: &Path, elf: &[u8], wanted: impl Fn(gimli::SectionId) -> bool) -> Result<Symbols, String> {
         let t0 = Instant::now();
-        let file = File::open(path).map_err(err("cannot open ELF"))?;
-        let mmap = unsafe { Mmap::map(&file) }.map_err(err("cannot map ELF"))?;
-        // The symbol data lives for the rest of the process.
-        let data: &'static [u8] = Box::leak(Box::new(mmap));
-        let obj = object::File::parse(data).map_err(err("invalid ELF"))?;
-        if !obj.is_little_endian() {
-            return Err("big-endian ELF files are not supported".into());
-        }
-        let load = |id: gimli::SectionId| -> Result<R, gimli::Error> {
-            let bytes: &'static [u8] = obj
-                .section_by_name(id.name())
-                .and_then(|s| s.data().ok())
-                .unwrap_or(&[]);
-            Ok(EndianSlice::new(bytes, LittleEndian))
-        };
-        let dwarf = gimli::Dwarf::load(load).map_err(err("DWARF"))?;
+        let (dwarf, data) = elf_data::read(elf, wanted)?;
 
         let mut syms = Symbols {
             path: path.to_path_buf(),
             dwarf,
+            elf: Some(data),
             units: Vec::new(),
             functions: Vec::new(),
             globals: Vec::new(),
@@ -294,7 +293,7 @@ impl Symbols {
 
         let mut iter = syms.dwarf.units();
         while let Some(header) = iter.next().map_err(err("unit header"))? {
-            let unit = syms.dwarf.unit(header).map_err(err("unit"))?;
+            let unit = syms.dwarf.unit(header.clone()).map_err(err("unit"))?;
             let unit_idx = syms.units.len();
             let mut name = String::new();
             let mut comp_dir = String::new();
@@ -318,7 +317,7 @@ impl Symbols {
                 let dwarf = &syms.dwarf;
                 let own_name = || {
                     let s = dwarf.attr_string(&unit, entry.attr_value(gimli::DW_AT_name)?).ok()?;
-                    Some(s.to_string_lossy().into_owned()).filter(|n| !n.is_empty())
+                    Some(s.to_string_lossy().ok()?.into_owned()).filter(|n| !n.is_empty())
                 };
                 if entry.has_children() {
                     let scope = match entry.tag() {
@@ -600,7 +599,8 @@ impl Symbols {
         let no_die = UnitOffset(0);
         let mut syms = Symbols {
             path: path.to_path_buf(),
-            dwarf: gimli::Dwarf::default(),
+            dwarf: elf_data::no_dwarf(),
+            elf: None,
             units: Vec::new(),
             functions: functions
                 .into_iter()
@@ -644,7 +644,7 @@ impl Symbols {
     pub(crate) fn attr_str(&self, unit: &gimli::Unit<R>, v: Option<AttributeValue<R>>) -> Option<String> {
         let v = v?;
         let s = self.dwarf.attr_string(unit, v).ok()?;
-        Some(s.to_string_lossy().into_owned())
+        Some(s.to_string_lossy().ok()?.into_owned())
     }
 
     fn line_file_path(
@@ -671,7 +671,7 @@ impl Symbols {
     // --- DIE access --------------------------------------------------------------------
 
     pub fn unit(&self, idx: usize) -> Option<&gimli::Unit<R>> {
-        self.unit_cache.get(idx)?.get_or_init(|| self.dwarf.unit(self.units[idx].header).ok()).as_ref()
+        self.unit_cache.get(idx)?.get_or_init(|| self.dwarf.unit(self.units[idx].header.clone()).ok()).as_ref()
     }
 
     /// The DIE at a .debug_info section offset.

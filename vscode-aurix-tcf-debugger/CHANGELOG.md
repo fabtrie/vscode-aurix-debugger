@@ -2,6 +2,21 @@
 
 All notable changes to the "AURIX™ Debugger" extension will be documented in this file.
 
+## Unreleased
+
+### Changed
+
+- the symbol files are read when a debug session starts and when the flash is programmed, at no other time: what a build writes in between does not match the program on the chip. Programming the flash by any client (VS Code, REST, MCP, Tcl) loads the symbols of the new program for all cores, for an ELF file from the very contents that were programmed. ORTI files are resolved again
+- symbols that cannot be read after programming are dropped with a warning, instead of showing those of the old program
+
+### Fixed
+
+- the ELF files were locked while a debug session was open, so that a linker that overwrites its output in place failed (Windows error 1224)
+- the server kept the symbols of every build it had loaded in memory; now only those of the current one, without the macro information (112 of 139 MB of a large GHS application)
+- running DAQ measurements, the task profiler and Live Watch kept reading the old addresses after another program was flashed. They follow the variables now; a DAQ client gets a `points` frame with what changed
+- reverse debugging kept saving the old program's RAM after another one was flashed, and the automatic trace kept the old address of its function. Both start anew with the new program, or are switched off with a warning if it has no such RAM or function
+- trace and reverse debugging read the code from the ELF file again, so a build during the session could mix into the decoded trace
+
 ## 1.2.0
 
 ### Changed

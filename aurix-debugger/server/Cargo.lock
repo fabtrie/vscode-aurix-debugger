@@ -1245,7 +1245,6 @@ dependencies = [
  "jim",
  "mcds",
  "memchr",
- "object",
  "orti",
  "serde",
  "serde_json",

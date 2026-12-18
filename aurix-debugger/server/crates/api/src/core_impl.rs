@@ -522,7 +522,7 @@ impl CoreApi {
     }
 
     pub(crate) fn tcl_command(&self, command: &str) -> Result<CommandOutput, ApiError> {
-        let (res, lines) = self.handle.tcl_with_output_from_api(command);
+        let (res, lines) = self.session.after_flashing(|| self.handle.tcl_with_output_from_api(command));
         let mut out = lines.join("\n");
         match res {
             Ok(r) => {
@@ -1232,6 +1232,7 @@ impl DebuggerApi for CoreApi {
         let t0 = Instant::now();
         {
             let mut store = self.session.symbols.lock().unwrap();
+            store.refresh(&paths).map_err(ApiError::failed)?;
             for c in &chosen {
                 let ctx = tcf::owning_core(&c.id).unwrap_or_else(|| c.id.clone());
                 store.assign(&ctx, &paths).map_err(ApiError::failed)?;
@@ -1240,8 +1241,7 @@ impl DebuggerApi for CoreApi {
                 store.set_run_cores(&p, run);
             }
         }
-        self.session.stacks.lock().unwrap().clear();
-        self.session.reresolve_breakpoints();
+        self.session.symbols_changed();
         let mut info = self.symbols_info();
         info.load_seconds = t0.elapsed().as_secs_f64();
         Ok(info)

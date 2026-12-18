@@ -395,6 +395,10 @@ export class AurixTCFDebugSession extends LifetimeDebugSession {
 	 * the core it was resolved for: an MCS channel's or the SCR's addresses mean nothing elsewhere.
 	 */
 	private disassemblyJumpTarget: { address: number; label: string; ctx?: string } | undefined;
+	/** Architecture of the symbol files (ELF e_machine), read once per session. */
+	private readonly symbolFileMachines = new Map<string, number>();
+	/** Symbol files the server has loaded for this session. It reads them at its start and when flashing only. */
+	private readonly mappedSymbolFiles = new Set<string>();
 	private elfSymbols: { functions: ElfSymbol[]; variables: ElfSymbol[] } | undefined;
 	private disassemblyOpcodeBytes: DisassemblyOpcodeBytes;
 
@@ -511,6 +515,10 @@ export class AurixTCFDebugSession extends LifetimeDebugSession {
 			}
 			protected onTargetDataChanged(): void {
 				outer.onTargetDataChanged();
+			}
+			protected onSymbolsChanged(): void {
+				outer.liveWatchEvaluator.clear();
+				outer.invalidateLiveWatchContext();
 			}
 			protected onReverseChanged(status: any): void {
 				outer.onReverseStatus(status);
@@ -1298,16 +1306,17 @@ export class AurixTCFDebugSession extends LifetimeDebugSession {
 				return;
 			}
 
-			const machines = new Map<string, number | undefined>();
+			const machines = this.symbolFileMachines;
 			const machineOf = async (file: string) => {
 				const named = arch.symbolFileMachine(file);
 				if (named !== undefined) {
 					return named;
 				}
-				if (!machines.has(file)) {
-					machines.set(file, await AurixTCFDebugSession.readElfMachine(file));
+				const machine = machines.get(file) ?? await AurixTCFDebugSession.readElfMachine(file);
+				if (machine !== undefined) {
+					machines.set(file, machine);
 				}
-				return machines.get(file);
+				return machine;
 			};
 			const symbolFiles = AurixTCFDebugSession.getSymbolFiles(args);
 
@@ -1360,9 +1369,14 @@ export class AurixTCFDebugSession extends LifetimeDebugSession {
 					}
 				}
 
-				// Verify the files exist locally before trying to set the mapping.
+				// Verify the files exist locally before trying to set the mapping. The server has read
+				// those mapped before, and a build may be writing them.
 				const existing: string[] = [];
 				for (const file of files) {
+					if (this.mappedSymbolFiles.has(file)) {
+						existing.push(file.replace(/\\/g, '/'));
+						continue;
+					}
 					try {
 						const st = await fsPromises.stat(file);
 						if (st.isFile()) {
@@ -1388,6 +1402,7 @@ export class AurixTCFDebugSession extends LifetimeDebugSession {
 							return lc ? { ['FileName']: fileName, ['ID']: contextId, ['LocalCores']: lc } : { ['FileName']: fileName, ['ID']: contextId };
 						}))
 					);
+					files.filter(f => existing.includes(f.replace(/\\/g, '/'))).forEach(f => this.mappedSymbolFiles.add(f));
 					mappedCount++;
 					this.tcfLogger.log(`MemoryMap: ${contextId} (${coreLabel}) → ${existing.join(', ')}`);
 				} catch (e) {
@@ -1908,7 +1923,7 @@ export class AurixTCFDebugSession extends LifetimeDebugSession {
 		this.beginResetTransition();
 		await this.runFlashSteps(['reset init', AurixTCFDebugSession.flashCommand(files, this.launchArgs)]);
 		this.elfSymbols = undefined;
-		// A rebuilt ELF has a new modification time: MemoryMap.set makes the server reload its symbols.
+		// The server has loaded the symbols of the flashed program; map them to cores without any yet.
 		if (this.launchArgs) {
 			await this.initMemoryMap(this.launchArgs);
 		}

@@ -593,6 +593,11 @@ export abstract class TCFClient extends AbstractTCFClient {
         this.console.log(`${service}.${event}`);
     }
 
+    /** The server has loaded other symbols (e.g. another client programmed the flash): addresses and types may differ. */
+    protected onSymbolsChanged(): void {
+        // Overridden by the debug session.
+    }
+
     /** Reverse debugging was switched on or off, or its history changed. */
     protected onReverseChanged(_status: any): void {
         // Overridden by the debug session.
@@ -658,6 +663,9 @@ export abstract class TCFClient extends AbstractTCFClient {
             case "Memory": // memoryChanged
             case "Registers": // registerChanged
                 this.onTargetDataChanged(service, event);
+                break;
+            case "MemoryMap": // changed
+                this.onSymbolsChanged();
                 break;
             case "AurixReverse": // changed: reverse debugging status
                 try {

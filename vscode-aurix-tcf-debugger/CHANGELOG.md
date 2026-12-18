@@ -2,7 +2,7 @@
 
 All notable changes to the "AURIX™ Debugger" extension will be documented in this file.
 
-## Unreleased
+## 1.2.1
 
 ### Changed
 
